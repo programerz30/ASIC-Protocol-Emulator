@@ -1,0 +1,185 @@
+"""Assembler for pemu.  Usage:  python3 tools/asm.py programs/prog.asm [-o prog.hex]
+
+Syntax:
+    label:                  ; labels end with ':'
+    .equ NAME expr          ; constants (expr may use + and -)
+    ldi r0, 0x41            ; registers r0..r3, numbers: 12, 0x1F, 0b101
+    wait BITW-3             ; symbols and +/- work in operands
+    ; or # starts a comment
+"""
+import re
+import sys
+
+from isa import *
+
+
+class AsmError(Exception):
+    pass
+
+
+def evaluate(expr, sym, ln):
+    expr = expr.replace(" ", "")
+    toks = re.findall(r"0x[0-9a-fA-F]+|0b[01]+|\d+|[A-Za-z_]\w*|[+-]", expr)
+    if not toks or "".join(toks) != expr:
+        raise AsmError(f"line {ln}: bad expression '{expr}'")
+    total, sign, prev_value = 0, 1, False
+    for t in toks:
+        if t in ("+", "-"):
+            if prev_value:
+                sign = 1 if t == "+" else -1
+                prev_value = False
+            elif t == "-":
+                sign = -sign
+            continue
+        if t[0].isdigit():
+            v = int(t, 0)
+        elif t in sym:
+            v = sym[t]
+        else:
+            raise AsmError(f"line {ln}: unknown symbol '{t}'")
+        total += sign * v
+        sign, prev_value = 1, True
+    if not prev_value:
+        raise AsmError(f"line {ln}: expression ends with an operator: '{expr}'")
+    return total
+
+
+def reg(tok, ln):
+    m = re.fullmatch(r"[rR]([0-3])", tok.strip())
+    if not m:
+        raise AsmError(f"line {ln}: expected register r0-r3, got '{tok}'")
+    return int(m.group(1))
+
+
+def keyword(tok, table, what, ln):
+    t = tok.strip().upper()
+    if t not in table:
+        raise AsmError(f"line {ln}: {what} must be one of "
+                       f"{', '.join(k.lower() for k in table)}, got '{tok}'")
+    return table[t]
+
+
+def encode(mn, ops, sym, ln):
+    def need(n):
+        if len(ops) != n:
+            raise AsmError(f"line {ln}: {mn} takes {n} operand(s), got {len(ops)}")
+
+    def val(i, lo, hi, what):
+        v = evaluate(ops[i], sym, ln)
+        if not lo <= v <= hi:
+            raise AsmError(f"line {ln}: {what} {v} out of range {lo}..{hi}")
+        return v
+
+    if mn == "NOP":
+        need(0)
+        return NOP << 12
+    if mn == "HALT":
+        need(0)
+        return HALT << 12
+    if mn == "LDI":
+        need(2)
+        return (LDI << 12) | (reg(ops[0], ln) << 10) | (val(1, -128, 255, "immediate") & MASK)
+    if mn == "ADDI":
+        need(2)
+        return (ADDI << 12) | (reg(ops[0], ln) << 10) | (val(1, -128, 255, "immediate") & MASK)
+    if mn in ALU_FUNCS:
+        func = ALU_FUNCS[mn]
+        if mn in UNARY:
+            need(1)
+            return (ALU << 12) | (reg(ops[0], ln) << 10) | func
+        need(2)
+        return (ALU << 12) | (reg(ops[0], ln) << 10) | (reg(ops[1], ln) << 8) | func
+    if mn == "OUT":
+        need(1)
+        return (OUT << 12) | (reg(ops[0], ln) << 8)
+    if mn == "OUTI":
+        need(1)
+        return (OUTI << 12) | (val(0, -128, 255, "immediate") & MASK)
+    if mn in ("SETP", "CLRP"):
+        need(1)
+        n = val(0, 0, 7, "pin")
+        return (PIN << 12) | (n << 8) | ((1 if mn == "SETP" else 0) << 6)
+    if mn == "PUT":  # PUT n, rs : pin n = rs[0]
+        need(2)
+        n = val(0, 0, 7, "pin")
+        return (PIN << 12) | (n << 8) | (1 << 7) | (reg(ops[1], ln) << 4)
+    if mn == "IN":
+        need(1)
+        return (IN << 12) | (reg(ops[0], ln) << 10)
+    if mn == "SAMP":
+        need(1)
+        return (SAMP << 12) | (val(0, 0, 7, "pin") << 8)
+    if mn == "WAIT":
+        need(1)
+        return (WAIT << 12) | (val(0, 1, 256, "wait count") & MASK)  # 256 encodes as 0
+    if mn in ("JMP", "BRF", "BRNF"):
+        need(1)
+        op = {"JMP": JMP, "BRF": BRF, "BRNF": BRNF}[mn]
+        return (op << 12) | val(0, 0, 255, "address")
+    if mn == "DJNZ":
+        need(2)
+        return (DJNZ << 12) | (reg(ops[0], ln) << 10) | val(1, 0, 255, "address")
+    if mn == "WAITE":  # WAITE n, rise|fall|any
+        need(2)
+        n = val(0, 0, 7, "pin")
+        mode = keyword(ops[1], EDGE_MODES, "edge", ln)
+        return (EXT << 12) | (n << 8) | (mode << 4) | EXT_FUNCS["WAITE"]
+    if mn == "GETD":   # GETD rd, lo|hi
+        need(2)
+        sel = keyword(ops[1], BYTE_SEL, "byte", ln)
+        return (EXT << 12) | (reg(ops[0], ln) << 10) | (sel << 4) | EXT_FUNCS["GETD"]
+    if mn == "WAITR":  # WAITR rs
+        need(1)
+        return (EXT << 12) | (reg(ops[0], ln) << 8) | EXT_FUNCS["WAITR"]
+    raise AsmError(f"line {ln}: unknown mnemonic '{mn}'")
+
+
+def assemble(text):
+    """Returns (words, listing) where listing is a list of (addr, word, source)."""
+    sym, items, addr = {}, [], 0
+    for ln, raw in enumerate(text.splitlines(), 1):
+        line = re.split(r"[;#]", raw, 1)[0].strip()
+        while True:
+            m = re.match(r"^([A-Za-z_]\w*)\s*:\s*(.*)$", line)
+            if not m:
+                break
+            label, line = m.group(1), m.group(2)
+            if label in sym:
+                raise AsmError(f"line {ln}: duplicate label '{label}'")
+            sym[label] = addr
+        if not line:
+            continue
+        if line.lower().startswith(".equ"):
+            parts = line.split(None, 2)
+            if len(parts) != 3:
+                raise AsmError(f"line {ln}: usage: .equ NAME expr")
+            sym[parts[1]] = evaluate(parts[2], sym, ln)
+            continue
+        parts = line.split(None, 1)
+        mn = parts[0].upper()
+        ops = [o.strip() for o in parts[1].split(",")] if len(parts) > 1 else []
+        items.append((ln, mn, ops, addr, raw.strip()))
+        addr += 1
+    words, listing = [], []
+    for ln, mn, ops, a, src in items:
+        w = encode(mn, ops, sym, ln)
+        words.append(w)
+        listing.append((a, w, src))
+    return words, listing
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    path = sys.argv[1]
+    out = sys.argv[sys.argv.index("-o") + 1] if "-o" in sys.argv else None
+    try:
+        words, listing = assemble(open(path).read())
+    except AsmError as e:
+        sys.exit(f"error: {e}")
+    for a, w, src in listing:
+        print(f"{a:03d}  {w:04x}  {src}")
+    if out:
+        with open(out, "w") as f:
+            f.write("\n".join(f"{w:04x}" for w in words) + "\n")
+        print(f"wrote {len(words)} words to {out}")

@@ -1,0 +1,115 @@
+# pemu: a pin-and-timing protocol emulator (ISA v0.3, draft)
+
+A tiny cycle-exact CPU whose instructions are about pins and time. The protocol
+(UART, SPI, I2C...) lives in the program, not in the silicon.
+
+## Architecture state
+
+| Item | Size | Notes |
+|---|---|---|
+| R0-R3 | 4 x 8 bit | general registers |
+| F | 1 bit | flag, set only by `SAMP`, used by `BRF`/`BRNF`/`SHRF` |
+| PC | 8 bit field (memory depth is a parameter, 64 words for now) | |
+| OUT | 8 bit | drives `uo_out[7:0]` |
+| Input | 8 bit | `ui_in[7:0]`, through a 2-flop synchronizer |
+| D | 16 bit | last captured interval (edge timer), saturates at 0xFFFF |
+| Program memory | N x 16 bit | N = 64 for now; size after a trial run through the flow |
+
+## Timing rules (the whole point of the design)
+
+1. Every instruction takes exactly **1 cycle**, except `WAIT k`, which takes exactly **k** cycles.
+2. Taken branches cost nothing extra. No stalls, no interrupts, no pipeline hazards.
+3. A pin write takes effect at the end of the cycle in which the instruction executes.
+4. Inputs pass through a 2-flop synchronizer: a value applied during cycle *c* is first visible to an instruction in cycle *c+2*.
+
+So the time between two events is the number of instructions between them plus the `WAIT` counts. No guessing.
+
+## Encoding
+
+`[15:12]` opcode, `[11:0]` operands. `rd` = bits 11:10, `rs` = bits 9:8, `imm8` = bits 7:0.
+
+| Op | Mnemonic | Operands | Effect |
+|---|---|---|---|
+| 0 | `NOP` | | |
+| 1 | `LDI rd, imm8` | | rd = imm |
+| 2 | ALU ops | `rd, rs` or `rd` | func in bits 3:0, see below |
+| 3 | `ADDI rd, imm8` | | rd = rd + imm (imm may be negative) |
+| 4 | `OUT rs` | | all 8 output pins = rs |
+| 5 | `OUTI imm8` | | all 8 output pins = imm |
+| 6 | `SETP n` / `CLRP n` | n = 0..7 | pin n = 1 / 0 (bits: 10:8 = n, 7 = 0, 6 = value) |
+| 6 | `PUT n, rs` | | pin n = rs[0] (bits: 10:8 = n, 7 = 1, 5:4 = rs) |
+| 7 | `IN rd` | | rd = all 8 input pins |
+| 8 | `SAMP n` | n = 0..7 | F = input pin n |
+| 9 | `WAIT k` | k = 1..256 | burn exactly k cycles (256 is encoded as 0) |
+| A | `JMP addr` | | pc = addr |
+| B | `BRF addr` | | if F = 1: pc = addr |
+| C | `BRNF addr` | | if F = 0: pc = addr |
+| D | `DJNZ rd, addr` | | rd = rd - 1; if rd != 0: pc = addr |
+| E | `WAITE n, rise\|fall\|any` | n = 0..7 | stall until that edge is visible on input pin n; then capture D (func 0) |
+| E | `GETD rd, lo\|hi` | | rd = low or high byte of D (func 1) |
+| E | `WAITR rs` | | wait exactly R[rs] cycles, 0 means 256 (func 2) |
+| F | `HALT` | | stop (used in simulation) |
+
+ALU functions: `MOV`(0) `ADD`(1) `SUB`(2) `AND`(3) `OR`(4) `XOR`(5), all `rd, rs`;
+`NOT`(6) `SHL`(7) `SHR`(8) `SHRF`(9), all `rd` only. `SHRF rd` shifts F into the top bit,
+which is how a receiver builds up a byte: `SAMP pin`, then `SHRF r0`.
+
+## Edge timer (the distinctive feature)
+
+Most pin-bashing cores can only *emit* on a schedule. This one can also *measure*.
+
+- `WAITE n, mode` stalls until an edge on input pin *n* is visible (after the synchronizer).
+  On that cycle the timer captures **D = cycles since the previous capture** and restarts.
+- Reset counts as a capture in cycle -1, so the first interval is the time since reset plus 1.
+- An edge that happened *before* `WAITE` started executing is missed. Only edges seen while waiting count.
+- D saturates at 0xFFFF; `GETD` reads it a byte at a time; `WAITR` lets a program wait for a *measured* time.
+
+Together these let a program calibrate itself: `programs/autobaud_tx.asm` measures a peer's
+pulse and then transmits at exactly that rate, with no bit time written into the program.
+The same binary runs at 24 and at 50 cycles per bit (see `test_autobaud_tx`).
+
+Timing note: `WAITE` is the one instruction whose duration depends on the outside world.
+Everything else stays cycle-exact.
+
+## Chip pins and loading a program (tt_um_programerz30_pemu)
+
+| Pin | Direction | Meaning |
+|---|---|---|
+| `ui_in[7:0]` | in | protocol inputs (through the 2-flop synchronizer) |
+| `uo_out[7:0]` | out | protocol outputs, driven by the program |
+| `uio[0]` | in | SCK of the program loader |
+| `uio[1]` | in | MOSI of the program loader |
+| `uio[2]` | in | CS_N of the program loader |
+| `uio[4]` | out | running |
+| `uio[5]` | out | halted |
+
+Loading: hold CS_N low, clock in 16-bit words MSB first (SPI mode 0, word 0 first), raise CS_N.
+SCK must be at most clk/4. The core is held in reset while CS_N is low and starts at address 0
+when it goes high. Loading again replaces the program. An incomplete last word is discarded.
+Program memory is 64 words. The chip forgets its program whenever the design is deselected, so
+the host reloads it each time.
+
+## Repository layout
+
+- `src/` : the chip. `pemu_core.v` (CPU), `prog_mem.v`, `spi_loader.v`, `tt_um_pemu.v` (Tiny Tapeout top level)
+- `tools/isa.py` : instruction encodings, shared by the assembler and the model
+- `tools/asm.py` : assembler (`python3 tools/asm.py programs/uart_tx.asm -o uart_tx.hex`)
+- `tools/model.py` : cycle-accurate golden model; the Verilog must match it cycle for cycle
+- `programs/` : demo programs (`uart_tx.asm`, `uart_rx.asm`, `autobaud_tx.asm`)
+- `tb/` : Verilog harnesses (`tb_lockstep.v` for the core, `tb_top.v` for the real top level with SPI loading)
+- `tools/test_pemu.py` : model + assembler tests
+- `tools/lockstep.py` : runs programs on Verilog AND model, compares full state every cycle
+- `tools/test_top.py` : system-level check of the top level, programs loaded over SPI
+- `tools/mutation_check.py` : injects 21 bugs (15 core, 6 loader/top) to prove the checkers catch them
+
+Run everything from the repository root: `python3 tools/test_pemu.py`, `python3 tools/lockstep.py`,
+`python3 tools/test_top.py`, `python3 tools/mutation_check.py` (needs `iverilog`).
+
+## Open decisions
+
+- The input synchronizer flops reset to 0, so an idle-high line looks low for the first 2 cycles
+  after reset. Programs start with `wait 3` to flush it. Alternative: reset them to 1.
+- Program memory depth and how the program is loaded (SPI at startup vs. external memory).
+- Whether 8-bit addresses and 256-cycle `WAIT` are enough; long delays are built with `DJNZ` loops.
+- Reset behavior and what the output pins do before a program is loaded.
+- Extra instructions (a second flag, a zero test), only if the demo programs turn out to need them.
