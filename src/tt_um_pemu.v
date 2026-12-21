@@ -8,6 +8,9 @@
 //   uio_in[2]    CS_N     /
 //   uio_out[4]   running  (core is executing)
 //   uio_out[5]   halted   (program reached HALT)
+//   uio[3], uio[6], uio[7]   aux pins 0..2: open-drain bus lines (e.g. I2C SDA, SCL).
+//                the program pulls them low or releases them; an external pull-up
+//                makes a released line high. They are also readable (SAMPA).
 //
 // Protocol: hold CS_N low, clock in 16-bit words MSB first (word 0 first),
 // raise CS_N. The core stays in reset while loading and starts at address 0
@@ -42,6 +45,7 @@ module tt_um_programerz30_pemu (
     wire [AW-1:0] imem_addr;
     wire [15:0]   imem_data;
     wire          halted;
+    wire [2:0]    aux_oe;
 
     prog_mem #(.AW(AW)) pmem (
         .clk(clk), .we(we), .waddr(waddr), .wdata(wdata),
@@ -50,12 +54,14 @@ module tt_um_programerz30_pemu (
 
     pemu_core #(.AW(AW)) core (
         .clk(clk), .rst(core_rst), .pins_in(ui_in), .pins_out(uo_out),
+        .aux_in({uio_in[7], uio_in[6], uio_in[3]}), .aux_oe(aux_oe),
         .imem_addr(imem_addr), .imem_data(imem_data), .halted(halted)
     );
 
     wire running = ~core_rst & ~halted;
+    // Aux pins are open-drain: the output value is always 0, the output enable pulls the line low.
     assign uio_out = {2'b00, halted, running, 4'b0000};
-    assign uio_oe  = 8'b0011_0000;
+    assign uio_oe  = {aux_oe[2], aux_oe[1], 2'b11, aux_oe[0], 3'b000};
 
-    wire _unused = &{ena, uio_in[7:3], 1'b0};
+    wire _unused = &{ena, uio_in[5:4], 1'b0};
 endmodule
