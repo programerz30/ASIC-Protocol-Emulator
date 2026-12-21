@@ -1,4 +1,3 @@
-`timescale 1ns/1ps
 // Program memory: synchronous write (from the SPI loader), combinational read
 // (so the core gets its instruction in the same cycle).
 module prog_mem #(

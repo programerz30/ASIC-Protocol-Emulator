@@ -1,4 +1,3 @@
-`timescale 1ns/1ps
 // Tiny Tapeout top level for pemu.
 //
 //   ui_in[7:0]   protocol inputs   (into the core's 2-flop synchronizer)

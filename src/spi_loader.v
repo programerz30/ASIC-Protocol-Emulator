@@ -1,4 +1,3 @@
-`timescale 1ns/1ps
 // SPI-style program loader (mode 0, MSB first, write-only).
 //
 //   * While cs_n is LOW a frame is in progress: every 16 bits received on mosi

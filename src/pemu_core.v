@@ -1,4 +1,3 @@
-`timescale 1ns/1ps
 // pemu_core : cycle-exact pin-and-timing processor (ISA v0.3, see ISA.md)
 //
 // Every instruction takes 1 cycle except WAIT/WAITR (k cycles) and WAITE
