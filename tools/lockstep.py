@@ -17,13 +17,14 @@ import tempfile
 from asm import assemble
 from isa import *
 from model import Model
+from slaves import I2cSlave, SpiSlave, closed_loop_stimulus
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)           # repository root
 BUILD = os.path.join(ROOT, "build")
 VVP = os.path.join(BUILD, "lockstep.vvp")
 SRCS = [os.path.join(ROOT, "src", "pemu_core.v"), os.path.join(ROOT, "tb", "tb_lockstep.v")]
-FIELDS = ["pc", "r0", "r1", "r2", "r3", "f", "out", "d", "halted"]
+FIELDS = ["pc", "r0", "r1", "r2", "r3", "f", "out", "d", "halted", "aux_oe"]
 
 
 def build():
@@ -38,15 +39,15 @@ def rtl_states(words, stim, cycles):
     with tempfile.TemporaryDirectory() as tmp:
         prog, inp, out = (os.path.join(tmp, n) for n in ("prog.hex", "in.hex", "trace.txt"))
         open(prog, "w").write("\n".join(f"{w:04x}" for w in words) + "\n")
-        open(inp, "w").write("\n".join(f"{v:02x}" for v in stim[:cycles]) + "\n")
+        open(inp, "w").write("\n".join(f"{v:04x}" for v in stim[:cycles]) + "\n")
         subprocess.run(["vvp", VVP, f"+prog={prog}", f"+in={inp}", f"+out={out}",
                         f"+cycles={cycles}"], check=True, capture_output=True)
         rows = []
         for line in open(out):
-            pc, regs, f, o, d, h = line.split()
+            pc, regs, f, o, d, h, aux = line.split()
             rows.append((int(pc, 16), int(regs[0:2], 16), int(regs[2:4], 16),
                          int(regs[4:6], 16), int(regs[6:8], 16), int(f), int(o, 16),
-                         int(d, 16), int(h)))
+                         int(d, 16), int(h), int(aux)))
         return rows
 
 
@@ -55,7 +56,7 @@ def model_states(words, stim, cycles):
     rows = []
     for c in range(cycles):
         m.tick(stim[c])
-        rows.append((m.pc, *m.regs, m.f, m.out, m.d, int(m.halted)))
+        rows.append((m.pc, *m.regs, m.f, m.out, m.d, int(m.halted), m.aux_oe))
     return rows
 
 
@@ -87,17 +88,17 @@ def random_program(rng):
         elif op in (LDI, ADDI):
             w = rd << 10 | imm
         elif op == ALU:
-            w = rd << 10 | rs << 8 | rng.choice([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 8, 2])
+            w = rd << 10 | rs << 8 | rng.choice([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 8, 2, 10, 10])
         elif op == OUT:
             w = rs << 8
         elif op == OUTI:
             w = imm
         elif op == PIN:
-            w = pin << 8 | (1 << 7 | rs << 4 if rng.random() < 0.4 else rng.randint(0, 1) << 6)
+            w = pin << 8 | (1 << 7 | rs << 4 | rng.randint(0, 1) << 3 if rng.random() < 0.4 else rng.randint(0, 1) << 6)
         elif op == IN:
             w = rd << 10
         elif op == SAMP:
-            w = pin << 8
+            w = (rng.randint(0, 2) << 8 | 1 << 7) if rng.random() < 0.3 else pin << 8   # SAMPA or SAMP
         elif op == WAIT:
             w = rng.choice([1, 2, 3, 5, 8, 13, 0]) if rng.random() < 0.97 else 0
         elif op in (JMP, BRF, BRNF):
@@ -105,23 +106,27 @@ def random_program(rng):
         elif op == DJNZ:
             w = rd << 10 | tgt
         else:  # EXT
-            func = rng.randint(0, 2)
+            func = rng.randint(0, 5)
             if func == 0:
                 w = pin << 8 | rng.randint(0, 2) << 4
             elif func == 1:
                 w = rd << 10 | rng.randint(0, 1) << 4 | 1
-            else:
+            elif func == 2:
                 w = rs << 8 | 2
+            elif func in (3, 4):                      # PULL / FREE
+                w = rng.randint(0, 2) << 8 | func
+            else:                                     # ODH
+                w = rng.randint(0, 2) << 8 | rs << 4 | 5
         words.append(op << 12 | w)
     words.append(HALT << 12)
     return words
 
 
 def random_stimulus(rng, cycles):
-    stim, v = [], rng.randrange(256)
+    stim, v = [], rng.randrange(2048)          # bits 7:0 = ui_in, bits 10:8 = aux pins
     while len(stim) < cycles:
         stim += [v] * rng.randint(1, 40)
-        v = v ^ (1 << rng.randint(0, 7)) if rng.random() < 0.8 else rng.randrange(256)
+        v = v ^ (1 << rng.randint(0, 10)) if rng.random() < 0.8 else rng.randrange(2048)
     return stim[:cycles]
 
 
@@ -138,12 +143,18 @@ def directed():
         frame = [1 if c < 41 else ([0] + [(byte >> i) & 1 for i in range(8)] + [1])[min((c - 41) // 16, 9)]
                  for c in range(400)]
         compare(f"uart_rx({byte:#x})", prog("uart_rx.asm"), frame, 400)
+    spi = prog("spi_master.asm")
+    for slave_byte in (0xA5, 0x3C):
+        compare(f"spi_master({slave_byte:#x})", spi, closed_loop_stimulus(spi, SpiSlave(slave_byte), 500), 500)
+    i2c = prog("i2c_master.asm")
+    for addr in (0x50, 0x51):
+        compare(f"i2c_master(slave {addr:#x})", i2c, closed_loop_stimulus(i2c, I2cSlave(addr), 1200), 1200)
     # long run: D must saturate at 0xFFFF after 65535+ cycles between two captures
     wave = [1 if (10 <= c < 100 or c >= 70010) else 0 for c in range(70100)]
     rows = compare("d_saturation", assemble("waite 0, rise\nwaite 0, rise\ngetd r0, lo\n"
                                             "getd r1, hi\nhalt")[0], wave, 70100)
     assert rows[-1][7] == 0xFFFF, "saturation test did not reach 0xFFFF"
-    print("directed programs: OK (uart_tx, uart_rx, autobaud_tx at 2 rates, D saturation)")
+    print("directed programs: OK (uart_tx, uart_rx, autobaud_tx at 2 rates, spi_master, i2c_master, D saturation)")
 
 
 def fuzz(count, seed, cycles=400):

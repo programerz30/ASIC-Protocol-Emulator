@@ -1,4 +1,4 @@
-# pemu: a pin-and-timing protocol emulator (ISA v0.3, draft)
+# pemu: a pin-and-timing protocol emulator (ISA v0.5, draft)
 
 A tiny cycle-exact CPU whose instructions are about pins and time. The protocol
 (UART, SPI, I2C...) lives in the program, not in the silicon.
@@ -37,9 +37,11 @@ So the time between two events is the number of instructions between them plus t
 | 4 | `OUT rs` | | all 8 output pins = rs |
 | 5 | `OUTI imm8` | | all 8 output pins = imm |
 | 6 | `SETP n` / `CLRP n` | n = 0..7 | pin n = 1 / 0 (bits: 10:8 = n, 7 = 0, 6 = value) |
-| 6 | `PUT n, rs` | | pin n = rs[0] (bits: 10:8 = n, 7 = 1, 5:4 = rs) |
+| 6 | `PUT n, rs` | | pin n = rs[0] (bits: 10:8 = n, 7 = 1, 5:4 = rs, 3 = 0) |
+| 6 | `PUTH n, rs` | | pin n = rs[7], same encoding with bit 3 = 1 (MSB-first protocols such as SPI) |
 | 7 | `IN rd` | | rd = all 8 input pins |
 | 8 | `SAMP n` | n = 0..7 | F = input pin n |
+| 8 | `SAMPA n` | n = 0..2 | F = aux pin n, the actual level of an open-drain line (bit 7 = 1) |
 | 9 | `WAIT k` | k = 1..256 | burn exactly k cycles (256 is encoded as 0) |
 | A | `JMP addr` | | pc = addr |
 | B | `BRF addr` | | if F = 1: pc = addr |
@@ -48,11 +50,24 @@ So the time between two events is the number of instructions between them plus t
 | E | `WAITE n, rise\|fall\|any` | n = 0..7 | stall until that edge is visible on input pin n; then capture D (func 0) |
 | E | `GETD rd, lo\|hi` | | rd = low or high byte of D (func 1) |
 | E | `WAITR rs` | | wait exactly R[rs] cycles, 0 means 256 (func 2) |
+| E | `PULL n` | n = 0..2 | pull aux pin n low (func 3) |
+| E | `FREE n` | n = 0..2 | release aux pin n: high-impedance, an external pull-up makes it high (func 4) |
+| E | `ODH n, rs` | n = 0..2 | pull aux pin n low if rs[7] = 0, release it if rs[7] = 1 (func 5) |
 | F | `HALT` | | stop (used in simulation) |
 
 ALU functions: `MOV`(0) `ADD`(1) `SUB`(2) `AND`(3) `OR`(4) `XOR`(5), all `rd, rs`;
-`NOT`(6) `SHL`(7) `SHR`(8) `SHRF`(9), all `rd` only. `SHRF rd` shifts F into the top bit,
-which is how a receiver builds up a byte: `SAMP pin`, then `SHRF r0`.
+`NOT`(6) `SHL`(7) `SHR`(8) `SHRF`(9) `SHLF`(10), all `rd` only. `SHRF rd` shifts F into the top bit and
+`SHLF rd` shifts it into the bottom bit: that is how a receiver builds up a byte, `SAMP pin` then
+`SHRF r0` for LSB-first (UART) or `SHLF r2` for MSB-first (SPI).
+
+## Open-drain pins (for I2C and other shared lines)
+
+Shared-wire protocols such as I2C need a pin that is only ever pulled low or let go of, never driven
+high. The three aux pins `uio[3]`, `uio[6]`, `uio[7]` work that way: `PULL` / `ODH` turn the pin's output
+enable on (the output value is always 0, so the pin is pulled low), `FREE` turns it off (high-impedance), and an
+external pull-up makes a released line high. `SAMPA n` reads the real level of the line, so a program can wait
+for a slave to stop stretching the clock or read an acknowledge bit. The aux inputs go through the same 2-flop
+synchronizer as the other inputs.
 
 ## Edge timer (the distinctive feature)
 
@@ -80,6 +95,9 @@ Everything else stays cycle-exact.
 | `uio[0]` | in | SCK of the program loader |
 | `uio[1]` | in | MOSI of the program loader |
 | `uio[2]` | in | CS_N of the program loader |
+| `uio[3]` | open-drain | aux pin 0 (I2C SDA) |
+| `uio[6]` | open-drain | aux pin 1 (I2C SCL) |
+| `uio[7]` | open-drain | aux pin 2 |
 | `uio[4]` | out | running |
 | `uio[5]` | out | halted |
 
@@ -95,12 +113,12 @@ the host reloads it each time.
 - `tools/isa.py` : instruction encodings, shared by the assembler and the model
 - `tools/asm.py` : assembler (`python3 tools/asm.py programs/uart_tx.asm -o uart_tx.hex`)
 - `tools/model.py` : cycle-accurate golden model; the Verilog must match it cycle for cycle
-- `programs/` : demo programs (`uart_tx.asm`, `uart_rx.asm`, `autobaud_tx.asm`)
+- `programs/` : demo programs (`uart_tx.asm`, `uart_rx.asm`, `autobaud_tx.asm`, `spi_master.asm`, `i2c_master.asm`)
 - `tb/` : Verilog harnesses (`tb_lockstep.v` for the core, `tb_top.v` for the real top level with SPI loading)
 - `tools/test_pemu.py` : model + assembler tests
 - `tools/lockstep.py` : runs programs on Verilog AND model, compares full state every cycle
 - `tools/test_top.py` : system-level check of the top level, programs loaded over SPI
-- `tools/mutation_check.py` : injects 21 bugs (15 core, 6 loader/top) to prove the checkers catch them
+- `tools/mutation_check.py` : injects 30 bugs (22 core, 8 loader/top) to prove the checkers catch them
 
 Run everything from the repository root: `python3 tools/test_pemu.py`, `python3 tools/lockstep.py`,
 `python3 tools/test_top.py`, `python3 tools/mutation_check.py` (needs `iverilog`).

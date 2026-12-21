@@ -19,7 +19,7 @@ module tb_top;
     always #5 clk = ~clk;
 
     reg [15:0] mem  [0:255];
-    reg [7:0]  stim [0:131071];
+    reg [15:0] stim [0:131071];
     reg [8*256-1:0] progfile, infile, outfile;
     integer cycles, words, reload, n, fd;
 
@@ -54,7 +54,7 @@ module tb_top;
 
     initial begin
         for (n = 0; n < 256;    n = n + 1) mem[n]  = 16'h0000;
-        for (n = 0; n < 131072; n = n + 1) stim[n] = 8'h00;
+        for (n = 0; n < 131072; n = n + 1) stim[n] = 16'h0000;
         if (!$value$plusargs("prog=%s", progfile))  begin $display("missing +prog"); $finish; end
         if (!$value$plusargs("out=%s", outfile))    begin $display("missing +out");  $finish; end
         if (!$value$plusargs("words=%d", words))    words = 0;
@@ -83,9 +83,12 @@ module tb_top;
         @(posedge clk); #1;
         wait_core_running;                   // cycle 0 ends at the next posedge
         for (n = 0; n < cycles; n = n + 1) begin
-            ui_in = stim[n];
+            ui_in = stim[n][7:0];
+            uio_in[3] = stim[n][8];                 // aux pin 0 as seen on uio[3]
+            uio_in[6] = stim[n][9];                 // aux pin 1 on uio[6]
+            uio_in[7] = stim[n][10];                // aux pin 2 on uio[7]
             @(posedge clk); #1;
-            $fwrite(fd, "%02x %0d\n", uo_out, uio_out[5]);
+            $fwrite(fd, "%02x %0d %0d\n", uo_out, uio_out[5], {uio_oe[7], uio_oe[6], uio_oe[3]});
         end
         $fclose(fd);
         $finish;

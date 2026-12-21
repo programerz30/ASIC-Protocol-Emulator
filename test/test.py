@@ -16,6 +16,7 @@ from cocotb.triggers import ClockCycles
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tools"))
 from asm import assemble  # noqa: E402
+from slaves import I2cSlave, SpiSlave  # noqa: E402
 
 CS_HIGH = 0b100          # uio_in: CS_N high, SCK low, MOSI low
 
@@ -141,3 +142,37 @@ async def test_reload(dut):
     await load(dut, assemble("outi 0x5A\nhalt")[0])
     await run(dut, 30)
     assert int(dut.uo_out.value) == 0x5A and halted(dut) == 1
+
+
+@cocotb.test()
+async def test_spi_master(dut):
+    """spi_master.asm talks to a behavioural SPI slave: both bytes must arrive intact."""
+    for slave_byte in (0xA5, 0x3C):
+        await start(dut, ui_idle=0)
+        await load(dut, program("spi_master.asm"))
+        slave, pins = SpiSlave(slave_byte), 0
+        for _ in range(300):
+            dut.ui_in.value = pins                    # MISO comes back on ui_in[0]
+            await ClockCycles(dut.clk, 1)
+            pins = slave.step(int(dut.uo_out.value))
+        assert slave.frame_rx == 0x9F, f"slave received {slave.frame_rx}"
+        assert int(dut.uo_out.value) == slave_byte and halted(dut) == 1
+
+
+@cocotb.test()
+async def test_i2c_master(dut):
+    """i2c_master.asm on the real uio pins: the chip only pulls SDA/SCL low (uio_oe), and the
+    test plays the external pull-ups and an I2C slave."""
+    for addr, marker in ((0x50, 0xAA), (0x51, 0xEE)):
+        await start(dut, ui_idle=0)
+        await load(dut, program("i2c_master.asm"))
+        slave, sda, scl = I2cSlave(addr), 1, 1
+        for _ in range(1200):
+            dut.uio_in.value = CS_HIGH | (sda << 3) | (scl << 6) | (1 << 7)
+            await ClockCycles(dut.clk, 1)
+            oe = int(dut.uio_oe.value)
+            sda, scl = slave.step((oe >> 3) & 1, (oe >> 6) & 1)    # a pin is pulled low when its output enable is on
+        assert int(dut.uo_out.value) == marker and halted(dut) == 1
+        if addr == 0x50:
+            assert slave.addr_bytes == [0xA0] and slave.received == [0x3C]
+            assert (slave.starts, slave.stops) == (1, 1)
