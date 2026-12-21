@@ -15,6 +15,7 @@ import tempfile
 from asm import assemble
 from lockstep import random_program, random_stimulus
 from model import Model
+from slaves import I2cSlave, SpiSlave, closed_loop_stimulus
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)           # repository root
@@ -37,11 +38,11 @@ def rtl_rows(words, stim, cycles, reload=False):
     with tempfile.TemporaryDirectory() as tmp:
         prog, inp, out = (os.path.join(tmp, n) for n in ("prog.hex", "in.hex", "trace.txt"))
         open(prog, "w").write("\n".join(f"{w:04x}" for w in words) + "\n")
-        open(inp, "w").write("\n".join(f"{v:02x}" for v in stim[:cycles]) + "\n")
+        open(inp, "w").write("\n".join(f"{v:04x}" for v in stim[:cycles]) + "\n")
         subprocess.run(["vvp", VVP, f"+prog={prog}", f"+words={len(words)}", f"+in={inp}",
                         f"+out={out}", f"+cycles={cycles}", f"+reload={int(reload)}"],
                        check=True, capture_output=True)
-        return [(int(a, 16), int(b)) for a, b in (l.split() for l in open(out))]
+        return [(int(a, 16), int(b), int(c)) for a, b, c in (l.split() for l in open(out))]
 
 
 def model_rows(words, stim, cycles):
@@ -49,7 +50,7 @@ def model_rows(words, stim, cycles):
     rows = []
     for c in range(cycles):
         m.tick(stim[c])
-        rows.append((m.out, int(m.halted)))
+        rows.append((m.out, int(m.halted), m.aux_oe))
     return rows
 
 
@@ -59,8 +60,8 @@ def compare(name, words, stim, cycles, reload=False):
     assert len(got) == len(want), f"{name}: got {len(got)} cycles, expected {len(want)}"
     for c, (w, g) in enumerate(zip(want, got)):
         if w != g:
-            raise AssertionError(f"{name}: mismatch at cycle {c}: model (out,halted)="
-                                 f"({w[0]:#x},{w[1]}) top-level=({g[0]:#x},{g[1]})")
+            raise AssertionError(f"{name}: mismatch at cycle {c}: model (out,halted,aux_oe)="
+                                 f"({w[0]:#x},{w[1]},{w[2]}) top-level=({g[0]:#x},{g[1]},{g[2]})")
 
 
 def prog(name):
@@ -76,7 +77,12 @@ def main(fuzz_count=60, seed=3):
     compare("uart_rx via SPI load", prog("uart_rx.asm"), frame, 400)
     pulse = [0 if 20 <= c < 44 else 1 for c in range(700)]
     compare("autobaud_tx via SPI load", prog("autobaud_tx.asm"), pulse, 700)
-    print("system level, directed: OK (uart_tx, uart_tx after reload, uart_rx, autobaud_tx)")
+    spi = prog("spi_master.asm")
+    compare("spi_master via SPI load", spi, closed_loop_stimulus(spi, SpiSlave(0xA5), 500, MEM_WORDS), 500)
+    i2c = prog("i2c_master.asm")
+    for addr in (0x50, 0x51):
+        compare(f"i2c_master via SPI load (slave {addr:#x})", i2c, closed_loop_stimulus(i2c, I2cSlave(addr), 1200, MEM_WORDS), 1200)
+    print("system level, directed: OK (uart_tx, uart_tx after reload, uart_rx, autobaud_tx, spi_master, i2c_master)")
 
     rng = random.Random(seed)
     for i in range(fuzz_count):

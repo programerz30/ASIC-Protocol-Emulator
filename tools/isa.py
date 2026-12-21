@@ -1,4 +1,4 @@
-"""pemu ISA v0.3 (draft) - single source of truth.
+"""pemu ISA v0.5 (draft) - single source of truth.
 
 Both the assembler (asm.py) and the golden reference model (model.py) import
 this file, so the two can never disagree about encodings.
@@ -21,8 +21,9 @@ ALU_FUNCS = {
     "SHL": 7,   # rd = rd << 1          (unary, shifts in 0)
     "SHR": 8,   # rd = rd >> 1          (unary, shifts in 0)
     "SHRF": 9,  # rd = {F, rd[7:1]}     (unary, shifts the F flag in at the top)
+    "SHLF": 10, # rd = {rd[6:0], F}     (unary, shifts the F flag in at the bottom)
 }
-UNARY = {"NOT", "SHL", "SHR", "SHRF"}
+UNARY = {"NOT", "SHL", "SHR", "SHRF", "SHLF"}
 
 DATA_BITS = 8
 MASK = 0xFF
@@ -32,6 +33,10 @@ EXT_FUNCS = {
     "WAITE": 0,  # stall until an edge on input pin n; capture time since previous capture
     "GETD": 1,   # rd = low or high byte of the captured time D
     "WAITR": 2,  # wait exactly R[rs] cycles (0 means 256)
+    "PULL": 3,   # drive aux pin n low (open-drain pull-down)
+    "FREE": 4,   # release aux pin n (high-impedance; an external pull-up brings it high)
+    "ODH": 5,    # aux pin n: pull low if rs[7] == 0, release if rs[7] == 1
 }
+AUX_PINS = 3        # aux pins 0..2 = uio[3], uio[6], uio[7]
 EDGE_MODES = {"RISE": 0, "FALL": 1, "ANY": 2}
 BYTE_SEL = {"LO": 0, "HI": 1}

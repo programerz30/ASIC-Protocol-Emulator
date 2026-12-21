@@ -99,16 +99,20 @@ def encode(mn, ops, sym, ln):
         need(1)
         n = val(0, 0, 7, "pin")
         return (PIN << 12) | (n << 8) | ((1 if mn == "SETP" else 0) << 6)
-    if mn == "PUT":  # PUT n, rs : pin n = rs[0]
+    if mn in ("PUT", "PUTH"):  # PUT n, rs : pin n = rs[0]    PUTH n, rs : pin n = rs[7]
         need(2)
         n = val(0, 0, 7, "pin")
-        return (PIN << 12) | (n << 8) | (1 << 7) | (reg(ops[1], ln) << 4)
+        top = (1 << 3) if mn == "PUTH" else 0
+        return (PIN << 12) | (n << 8) | (1 << 7) | (reg(ops[1], ln) << 4) | top
     if mn == "IN":
         need(1)
         return (IN << 12) | (reg(ops[0], ln) << 10)
     if mn == "SAMP":
         need(1)
         return (SAMP << 12) | (val(0, 0, 7, "pin") << 8)
+    if mn == "SAMPA":  # SAMPA n : F = aux pin n (open-drain bus line)
+        need(1)
+        return (SAMP << 12) | (val(0, 0, AUX_PINS - 1, "aux pin") << 8) | (1 << 7)
     if mn == "WAIT":
         need(1)
         return (WAIT << 12) | (val(0, 1, 256, "wait count") & MASK)  # 256 encodes as 0
@@ -128,6 +132,12 @@ def encode(mn, ops, sym, ln):
         need(2)
         sel = keyword(ops[1], BYTE_SEL, "byte", ln)
         return (EXT << 12) | (reg(ops[0], ln) << 10) | (sel << 4) | EXT_FUNCS["GETD"]
+    if mn in ("PULL", "FREE"):  # PULL n / FREE n : aux pin n pulled low / released
+        need(1)
+        return (EXT << 12) | (val(0, 0, AUX_PINS - 1, "aux pin") << 8) | EXT_FUNCS[mn]
+    if mn == "ODH":    # ODH n, rs : aux pin n pulled low if rs[7]==0, released if rs[7]==1
+        need(2)
+        return (EXT << 12) | (val(0, 0, AUX_PINS - 1, "aux pin") << 8) | (reg(ops[1], ln) << 4) | EXT_FUNCS["ODH"]
     if mn == "WAITR":  # WAITR rs
         need(1)
         return (EXT << 12) | (reg(ops[0], ln) << 8) | EXT_FUNCS["WAITR"]

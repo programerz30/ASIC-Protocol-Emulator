@@ -3,6 +3,7 @@ import os
 
 from asm import assemble
 from model import Model
+from slaves import I2cSlave, SpiSlave
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)           # repository root
@@ -146,6 +147,78 @@ def test_uart_loopback():
     rx_src = open(os.path.join(ROOT, "programs", "uart_rx.asm")).read()
     m, _ = run(rx_src, inputs=wave, max_cycles=2000)
     assert m.out == 0x41
+
+
+def test_shlf_shifts_flag_into_bottom():
+    m, _ = run("wait 2\nsamp 0\nldi r0, 0x41\nshlf r0\nhalt", inputs=lambda c: 1)
+    assert m.regs[0] == 0x83                      # 0x41 << 1 | F(=1)
+    m, _ = run("ldi r0, 0x41\nshlf r0\nhalt")      # F = 0
+    assert m.regs[0] == 0x82
+
+
+def test_puth_uses_bit7_and_put_uses_bit0():
+    _, tr = run("ldi r0, 0x80\nputh 3, r0\nhalt")
+    assert tr[-1] == 0b1000
+    _, tr = run("ldi r0, 0x80\nput 3, r0\nhalt")
+    assert tr[-1] == 0
+    _, tr = run("ldi r0, 0x01\nputh 3, r0\nhalt")
+    assert tr[-1] == 0
+    _, tr = run("ldi r0, 0x01\nput 3, r0\nhalt")
+    assert tr[-1] == 0b1000
+
+
+def test_spi_master():
+    """spi_master.asm against a behavioural mode-0 SPI slave: both bytes must arrive."""
+    with open(os.path.join(ROOT, "programs", "spi_master.asm")) as f:
+        words = assemble(f.read())[0]
+    for slave_byte in (0xA5, 0x00, 0xFF, 0x3C):
+        slave, m, pins = SpiSlave(slave_byte), Model(words), 0
+        for _ in range(3000):
+            m.tick(pins)
+            pins = slave.step(m.out)
+            if m.halted:
+                break
+        assert m.halted
+        assert slave.frame_rx == 0x9F, f"slave received {slave.frame_rx}"
+        assert m.out == slave_byte, f"master received {m.out:#x}"
+
+
+def test_open_drain_pins():
+    m, _ = run("free 0\npull 1\nldi r0, 0x80\nodh 0, r0\nldi r0, 0x7F\nodh 2, r0\nhalt")
+    assert m.aux_oe == 0b110          # pin0 released (bit7=1), pin1 pulled, pin2 pulled (bit7=0)
+    m, _ = run("pull 0\npull 1\nfree 0\nhalt")
+    assert m.aux_oe == 0b010
+
+
+def test_sampa_reads_aux_pins_through_synchronizer():
+    prog = "wait 2\nsampa 1\nbrf hi\nouti 1\nhalt\nhi: outi 2\nhalt"
+    m, _ = run(prog, inputs=lambda c: 0b010 << 8)       # aux pin 1 high
+    assert m.out == 2
+    m, _ = run(prog, inputs=lambda c: 0b101 << 8)       # aux pin 1 low
+    assert m.out == 1
+
+
+def test_i2c_master():
+    """i2c_master.asm on an open-drain bus with a behavioural slave."""
+    with open(os.path.join(ROOT, "programs", "i2c_master.asm")) as f:
+        words = assemble(f.read())[0]
+    slave, m, pins = I2cSlave(0x50), Model(words), I2cSlave.initial
+    for _ in range(5000):
+        m.tick(pins)
+        pins = slave.drive(m)
+        if m.halted:
+            break
+    assert m.halted and m.out == 0xAA
+    assert (slave.starts, slave.stops) == (1, 1)
+    assert slave.addr_bytes == [0xA0] and slave.received == [0x3C]
+    # wrong address: the slave stays silent, the master sees a NACK
+    slave, m, pins = I2cSlave(0x51), Model(words), I2cSlave.initial
+    for _ in range(5000):
+        m.tick(pins)
+        pins = slave.drive(m)
+        if m.halted:
+            break
+    assert m.halted and m.out == 0xEE and slave.received == []
 
 
 if __name__ == "__main__":
