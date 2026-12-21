@@ -7,15 +7,18 @@
 module tb_lockstep;
     reg clk = 0, rst = 1;
     reg  [7:0] pins_in = 8'd0;
+    reg  [2:0] aux_in  = 3'd0;
+    wire [2:0] aux_oe;
     wire [7:0] pins_out;
     wire [7:0] imem_addr;
     wire       halted;
 
     reg [15:0] mem  [0:255];
-    reg [7:0]  stim [0:131071];
+    reg [15:0] stim [0:131071];
     wire [15:0] imem_data = mem[imem_addr];
 
     pemu_core dut (.clk(clk), .rst(rst), .pins_in(pins_in), .pins_out(pins_out),
+                   .aux_in(aux_in), .aux_oe(aux_oe),
                    .imem_addr(imem_addr), .imem_data(imem_data), .halted(halted));
 
     always #5 clk = ~clk;
@@ -25,7 +28,7 @@ module tb_lockstep;
 
     initial begin
         for (n = 0; n < 256;   n = n + 1) mem[n]  = 16'h0000;   // 0000 = NOP
-        for (n = 0; n < 131072; n = n + 1) stim[n] = 8'h00;
+        for (n = 0; n < 131072; n = n + 1) stim[n] = 16'h0000;
         if (!$value$plusargs("prog=%s", progfile)) begin
             $display("missing +prog=<file>"); $finish;
         end
@@ -40,11 +43,12 @@ module tb_lockstep;
         repeat (2) @(posedge clk);          // two cycles of reset
         #1 rst = 0;
         for (n = 0; n < cycles; n = n + 1) begin
-            pins_in = stim[n];              // input applied during cycle n
+            pins_in = stim[n][7:0];         // input applied during cycle n
+            aux_in  = stim[n][10:8];
             @(posedge clk); #1;             // end of cycle n: sample state
-            $fwrite(fd, "%02x %02x%02x%02x%02x %0d %02x %04x %0d\n",
+            $fwrite(fd, "%02x %02x%02x%02x%02x %0d %02x %04x %0d %0d\n",
                     dut.pc, dut.regs[0], dut.regs[1], dut.regs[2], dut.regs[3],
-                    dut.f, pins_out, dut.d, halted);
+                    dut.f, pins_out, dut.d, halted, aux_oe);
         end
         $fclose(fd);
         $finish;
