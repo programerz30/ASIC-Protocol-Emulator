@@ -13,16 +13,19 @@ import sys
 import tempfile
 
 from asm import assemble
+from isa import HALT
 from lockstep import random_program, random_stimulus
-from model import Model
-from slaves import I2cSlave, SpiSlave, closed_loop_stimulus
+from model import Model, System
+from pack import pack
+from slaves import I2cSlave, SpiMaster, SpiSlave, closed_loop_stimulus
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)           # repository root
-BUILD = os.path.join(ROOT, "build")
+BUILD = os.environ.get("PEMU_BUILD", os.path.join(ROOT, "build"))
+SRC_DIR = os.environ.get("PEMU_SRC", os.path.join(ROOT, "src"))
 VVP = os.path.join(BUILD, "top.vvp")
-SRCS = [os.path.join(ROOT, p) for p in
-        ("src/prog_mem.v", "src/spi_loader.v", "src/pemu_core.v", "src/tt_um_pemu.v", "tb/tb_top.v")]
+SRCS = [os.path.join(SRC_DIR, f) for f in ("prog_mem.v", "spi_loader.v", "pemu_core.v", "tt_um_pemu.v")] + \
+       [os.path.join(ROOT, "tb", "tb_top.v")]
 MEM_WORDS = 64
 
 
@@ -30,7 +33,7 @@ def build():
     os.makedirs(BUILD, exist_ok=True)
     if os.path.exists(VVP) and os.path.getmtime(VVP) >= max(os.path.getmtime(s) for s in SRCS):
         return
-    subprocess.run(["iverilog", "-Wall", "-o", VVP] + SRCS, check=True)
+    subprocess.run(["iverilog", "-Wall", "-Wno-timescale", "-o", VVP] + SRCS, check=True)
 
 
 def rtl_rows(words, stim, cycles, reload=False):
@@ -46,7 +49,7 @@ def rtl_rows(words, stim, cycles, reload=False):
 
 
 def model_rows(words, stim, cycles):
-    m = Model(words, mem_words=MEM_WORDS)
+    m = System(words, mem_words=MEM_WORDS)
     rows = []
     for c in range(cycles):
         m.tick(stim[c])
@@ -68,7 +71,7 @@ def prog(name):
     return assemble(open(os.path.join(ROOT, "programs", name)).read())[0]
 
 
-def main(fuzz_count=60, seed=3):
+def main(fuzz_count=60, seed=3, multi_count=40):
     compare("uart_tx via SPI load", prog("uart_tx.asm"), [0] * 300, 300)
     compare("uart_tx after a reload", prog("uart_tx.asm"), [0] * 300, 300, reload=True)
     byte = 0xA5
@@ -82,7 +85,29 @@ def main(fuzz_count=60, seed=3):
     i2c = prog("i2c_master.asm")
     for addr in (0x50, 0x51):
         compare(f"i2c_master via SPI load (slave {addr:#x})", i2c, closed_loop_stimulus(i2c, I2cSlave(addr), 1200, MEM_WORDS), 1200)
-    print("system level, directed: OK (uart_tx, uart_tx after reload, uart_rx, autobaud_tx, spi_master, i2c_master)")
+    compare("ws2812 via SPI load", prog("ws2812.asm"), [0] * 4600, 4600)
+    spi_s = prog("spi_slave.asm")
+    compare("spi_slave via SPI load", spi_s, closed_loop_stimulus(spi_s, SpiMaster(0x3C), 400, MEM_WORDS), 400)
+    def asm(text):
+        return assemble(text)[0]
+
+    # two cores claim the same pin and write the same mailbox slot in the same cycle: the lowest core must win
+    race0 = asm("claim 0x01\nldi r0, 0x10\nmput 0, r0\nwait 10\nmget r1, 0\nout r1\nhalt")
+    race1 = asm("claim 0x01\nldi r0, 0x21\nmput 0, r0\nouti 0xFF\nwait 30\nhalt")
+    compare("claim and mailbox race, 2 cores", pack([race0, race1]), [0] * 200, 200)
+    # all four cores each write their own mailbox slot with their core number, core 0 prints the four slots
+    prints = "\n".join(f"mget r1, {k}\nout r1\nnop" for k in range(4))
+    cores = [asm("core r2\nldi r3, 0x50\nadd r3, r2\nmput 0, r3\nwait 20\n" + prints + "\nhalt")]
+    for k in (1, 2, 3):
+        cores.append(asm(f"core r2\nldi r3, 0x50\nadd r3, r2\nmput {k}, r3\nhalt"))
+    compare("four cores, mailbox slots and core numbers", pack(cores), [0] * 200, 200)
+    # an image of exactly one bank (64 words) must start core 0 only
+    exact = prog("uart_tx.asm")
+    compare("image of exactly 64 words", exact + [HALT << 12] * (64 - len(exact)), [0] * 300, 300)
+
+    two = pack([prog("multi_core0.asm"), prog("multi_core1.asm")])
+    compare("two cores via SPI load", two, [0] * 800, 800)
+    print("system level, directed: OK (uart_tx, uart_tx after reload, uart_rx, autobaud_tx, spi_master, i2c_master, ws2812, spi_slave, two cores)")
 
     rng = random.Random(seed)
     for i in range(fuzz_count):
@@ -90,6 +115,12 @@ def main(fuzz_count=60, seed=3):
         assert len(words) <= MEM_WORDS
         compare(f"fuzz #{i} (seed {seed})", words, random_stimulus(rng, 300), 300, reload=(i % 4 == 0))
     print(f"system level, random: OK ({fuzz_count} programs, every 4th after a reload)")
+
+    # several random programs at once, one per core: the cores interact through pin ownership and the mailbox
+    for i in range(multi_count):
+        cores = [random_program(rng) for _ in range(rng.randint(2, 4))]
+        compare(f"multi-core fuzz #{i} ({len(cores)} cores, seed {seed})", pack(cores), random_stimulus(rng, 300), 300)
+    print(f"system level, random multi-core: OK ({multi_count} images of 2 to 4 cores, 300 cycles each)")
 
 
 if __name__ == "__main__":

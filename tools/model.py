@@ -20,8 +20,14 @@ class ModelError(Exception):
     pass
 
 
+class LocalEnv:
+    """A core on its own: the shared mailbox always reads 0, shared writes go nowhere."""
+    def read_mbx(self, slot):
+        return 0
+
+
 class Model:
-    def __init__(self, program, mem_words=64):
+    def __init__(self, program, mem_words=64, core_id=0, env=None):
         if len(program) > mem_words:
             raise ModelError(f"program has {len(program)} words, memory holds {mem_words}")
         self.n = mem_words
@@ -42,6 +48,13 @@ class Model:
         self.d = 0           # last captured interval (saturates at 0xFFFF)
         self.captured = False
         self.aux_seen = 0
+        self.core_id = core_id
+        self.env = env if env is not None else LocalEnv()
+        self.crc = 0         # programmable CRC unit (reflected, LSB first)
+        self.poly = 0
+        # strobes toward shared resources: set for the one cycle in which the instruction runs
+        self.claim_pins = self.claim_aux = 0
+        self.mbx_we = self.mbx_idx = self.mbx_data = 0
 
     def tick(self, pins_in=0, aux_in=None):
         """One clock cycle. pins_in may carry the aux inputs in bits 10:8."""
@@ -51,6 +64,8 @@ class Model:
         seen = self.sync[1]
         self.aux_seen = self.aux_sync[1]
         self.captured = False
+        self.claim_pins = self.claim_aux = 0
+        self.mbx_we = self.mbx_idx = self.mbx_data = 0
         if self.halted:
             pass
         elif self.wait_left > 0:
@@ -158,6 +173,35 @@ class Model:
                     self.aux_oe = self.aux_oe & ~(1 << n) & 7
                 else:
                     self.aux_oe = (self.aux_oe | (1 << n)) & 7
+            elif func == EXT_FUNCS["CLAIM"]:
+                self.claim_pins = (w >> 4) & 0xFF
+            elif func == EXT_FUNCS["CLAIMA"]:
+                self.claim_aux = (w >> 4) & 7
+            elif func == EXT_FUNCS["MPUT"]:
+                self.mbx_we, self.mbx_idx, self.mbx_data = 1, (w >> 8) & 3, R[(w >> 4) & 3]
+            elif func == EXT_FUNCS["MGET"]:
+                R[rd] = self.env.read_mbx((w >> 8) & 3) & MASK
+            elif func == EXT_FUNCS["CORE"]:
+                R[rd] = self.core_id & 3
+            elif func in (EXT_FUNCS["BRZ"], EXT_FUNCS["BRNZ"]):
+                is_zero = R[rd] == 0
+                if is_zero == (func == EXT_FUNCS["BRZ"]):
+                    npc = self._target((w >> 4) & 0x3F)
+            elif func == EXT_FUNCS["CRCW"]:
+                sel, v = (w >> 8) & 3, R[(w >> 4) & 3]
+                if sel == 0:
+                    self.crc = (self.crc & 0xFF00) | v
+                elif sel == 1:
+                    self.crc = (self.crc & 0x00FF) | (v << 8)
+                elif sel == 2:
+                    self.poly = (self.poly & 0xFF00) | v
+                else:
+                    self.poly = (self.poly & 0x00FF) | (v << 8)
+            elif func == EXT_FUNCS["CRCR"]:
+                R[rd] = (self.crc >> 8) & MASK if (w >> 8) & 1 else self.crc & MASK
+            elif func == EXT_FUNCS["CRCB"]:
+                fb = (self.crc & 1) ^ (R[(w >> 4) & 3] & 1)
+                self.crc = ((self.crc >> 1) ^ (self.poly if fb else 0)) & 0xFFFF
             else:
                 self._bad(w)
         elif op == HALT:
@@ -184,3 +228,83 @@ class Model:
 
     def _bad(self, w):
         raise ModelError(f"illegal instruction {w:04x} at pc={self.pc}")
+
+
+class System:
+    """Up to NCORES cores sharing the pins, a 4-byte mailbox and the program memory.
+
+    Program memory is split into banks of BANK_WORDS words: core i runs from bank i, and a core
+    exists only if the loaded program is long enough to reach its bank (so every single-core
+    program behaves exactly as before). Rules shared by all cores:
+
+      * Output pin n is driven by the core that OWNS it. At reset core 0 owns everything; a core
+        takes pins with CLAIM / CLAIMA (aux pins). Likewise for the aux (open-drain) pins.
+      * The mailbox has 4 byte slots, written with MPUT and read with MGET by any core.
+      * Claims and mailbox writes take effect ONE CYCLE LATER than core-private state (so
+        MGET sees a value two cycles after the MPUT that wrote it). If several cores write the same
+        thing in the same cycle, the lowest core number wins.
+      * All cores see the same inputs.
+    """
+    def __init__(self, program, mem_words=BANK_WORDS, ncores=NCORES):
+        self.bank = mem_words
+        self.cores = []
+        for i in range(ncores):
+            if i == 0 or len(program) > i * mem_words:
+                self.cores.append(Model(program[i * mem_words:(i + 1) * mem_words],
+                                        mem_words=mem_words, core_id=i, env=self))
+        self.own_pin = [0] * 8
+        self.own_aux = [0] * 3
+        self.mbx = [0] * 4
+        self.pending = []           # strobes of the previous cycle: (core id, claim_pins, claim_aux, mbx...)
+        self.cycle = 0
+
+    def read_mbx(self, slot):
+        return self.mbx[slot]
+
+    def tick(self, pins_in=0, aux_in=None):
+        for c in self.cores:
+            c.tick(pins_in, aux_in)
+        for core_id, claim_pins, claim_aux, we, idx, data in reversed(self.pending):   # lowest core wins
+            for n in range(8):
+                if (claim_pins >> n) & 1:
+                    self.own_pin[n] = core_id
+            for n in range(3):
+                if (claim_aux >> n) & 1:
+                    self.own_aux[n] = core_id
+            if we:
+                self.mbx[idx] = data
+        self.pending = [(c.core_id, c.claim_pins, c.claim_aux, c.mbx_we, c.mbx_idx, c.mbx_data)
+                        for c in self.cores]
+        self.cycle += 1
+        return self.out
+
+    def _owner(self, core_id):
+        return next((c for c in self.cores if c.core_id == core_id), None)
+
+    @property
+    def out(self):
+        v = 0
+        for n in range(8):
+            c = self._owner(self.own_pin[n])
+            v |= (((c.out >> n) & 1) if c else 0) << n
+        return v
+
+    @property
+    def aux_oe(self):
+        v = 0
+        for n in range(3):
+            c = self._owner(self.own_aux[n])
+            v |= (((c.aux_oe >> n) & 1) if c else 0) << n
+        return v
+
+    @property
+    def halted(self):
+        return all(c.halted for c in self.cores)
+
+    def run(self, max_cycles=10000, inputs=None, pad_after_halt=0):
+        trace = []
+        while len(trace) < max_cycles and not self.halted:
+            trace.append(self.tick(inputs(self.cycle) if inputs else 0))
+        for _ in range(pad_after_halt):
+            trace.append(self.tick(inputs(self.cycle) if inputs else 0))
+        return trace

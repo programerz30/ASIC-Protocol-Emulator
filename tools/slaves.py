@@ -40,10 +40,10 @@ class SpiSlave:
         return self.step(m.out)
 
 
-def closed_loop_stimulus(words, slave, cycles, mem_words=256):
+def closed_loop_stimulus(words, slave, cycles, mem_words=256, factory=None):
     """Run the golden model against a peripheral and record the input pins it saw,
     so the same stimulus can be replayed on the Verilog."""
-    m, stim, pins = Model(words, mem_words=mem_words), [], getattr(slave, "initial", 0)
+    m, stim, pins = (factory or Model)(words, mem_words=mem_words), [], getattr(slave, "initial", 0)
     for _ in range(cycles):
         stim.append(pins)
         m.tick(pins)
@@ -103,3 +103,32 @@ class I2cSlave:
         """aux inputs (bits 10:8) for the next cycle, from the master's pull-downs."""
         sda, scl = self.step(m.aux_oe & 1, (m.aux_oe >> 1) & 1)
         return 0b100 << 8 | scl << 9 | sda << 8
+
+
+class SpiMaster:
+    """Scripted mode-0 SPI master that talks TO the chip (the chip is the slave).
+
+    It drives ui[0] = SCK, ui[1] = MOSI, ui[2] = CS_N and reads MISO from out[0].
+    One clock edge every `half` cycles; the byte it received is in `rx`.
+    """
+    initial = 0b100        # CS_N high, SCK low
+
+    def __init__(self, tx_byte, start=30, half=6):
+        self.tx, self.start, self.half = tx_byte, start, half
+        self.rx = 0
+        self.c = 0
+
+    def drive(self, m):
+        self.c += 1
+        c, h = self.c, self.half
+        t0 = self.start + 2 * h                      # first data bit is placed here
+        cs = 0 if self.start <= c < t0 + 16 * h + h else 1
+        mosi = sck = 0
+        i = (c - t0) // (2 * h) if c >= t0 else -1
+        if 0 <= i < 8:
+            phase = (c - t0) % (2 * h)
+            mosi = (self.tx >> (7 - i)) & 1
+            sck = 1 if phase >= h else 0
+            if phase == h:                            # rising edge: the master samples MISO
+                self.rx = ((self.rx << 1) | (m.out & 1)) & 0xFF
+        return sck | mosi << 1 | cs << 2

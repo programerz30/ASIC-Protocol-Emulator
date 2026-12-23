@@ -138,6 +138,33 @@ def encode(mn, ops, sym, ln):
     if mn == "ODH":    # ODH n, rs : aux pin n pulled low if rs[7]==0, released if rs[7]==1
         need(2)
         return (EXT << 12) | (val(0, 0, AUX_PINS - 1, "aux pin") << 8) | (reg(ops[1], ln) << 4) | EXT_FUNCS["ODH"]
+    if mn == "CLAIM":  # CLAIM imm8 : this core takes over the output pins set in the mask
+        need(1)
+        return (EXT << 12) | (val(0, 0, 255, "pin mask") << 4) | EXT_FUNCS["CLAIM"]
+    if mn == "CLAIMA":  # CLAIMA imm3 : ... and the aux pins set in the mask
+        need(1)
+        return (EXT << 12) | (val(0, 0, 7, "aux pin mask") << 4) | EXT_FUNCS["CLAIMA"]
+    if mn == "MPUT":   # MPUT slot, rs : mailbox slot = rs
+        need(2)
+        return (EXT << 12) | (val(0, 0, 3, "mailbox slot") << 8) | (reg(ops[1], ln) << 4) | EXT_FUNCS["MPUT"]
+    if mn == "MGET":   # MGET rd, slot : rd = mailbox slot
+        need(2)
+        return (EXT << 12) | (reg(ops[0], ln) << 10) | (val(1, 0, 3, "mailbox slot") << 8) | EXT_FUNCS["MGET"]
+    if mn == "CORE":   # CORE rd : rd = this core's number
+        need(1)
+        return (EXT << 12) | (reg(ops[0], ln) << 10) | EXT_FUNCS["CORE"]
+    if mn in ("BRZ", "BRNZ"):   # BRZ rs, label : branch if rs == 0 (target must be below 64)
+        need(2)
+        return (EXT << 12) | (reg(ops[0], ln) << 10) | (val(1, 0, 63, "address") << 4) | EXT_FUNCS[mn]
+    if mn == "CRCW":   # CRCW clo|chi|plo|phi, rs : write a byte of the CRC register / polynomial
+        need(2)
+        return (EXT << 12) | (keyword(ops[0], CRC_SEL, "CRC part", ln) << 8) | (reg(ops[1], ln) << 4) | EXT_FUNCS["CRCW"]
+    if mn == "CRCR":   # CRCR rd, lo|hi : rd = a byte of the CRC register
+        need(2)
+        return (EXT << 12) | (reg(ops[0], ln) << 10) | (keyword(ops[1], BYTE_SEL, "byte", ln) << 8) | EXT_FUNCS["CRCR"]
+    if mn == "CRCB":   # CRCB rs : shift bit 0 of rs into the CRC
+        need(1)
+        return (EXT << 12) | (reg(ops[0], ln) << 4) | EXT_FUNCS["CRCB"]
     if mn == "WAITR":  # WAITR rs
         need(1)
         return (EXT << 12) | (reg(ops[0], ln) << 8) | EXT_FUNCS["WAITR"]
@@ -146,6 +173,12 @@ def encode(mn, ops, sym, ln):
 
 def assemble(text):
     """Returns (words, listing) where listing is a list of (addr, word, source)."""
+    words, listing, _ = assemble_full(text)
+    return words, listing
+
+
+def assemble_full(text):
+    """Like assemble(), but also returns the symbol table: (words, listing, symbols)."""
     sym, items, addr = {}, [], 0
     for ln, raw in enumerate(text.splitlines(), 1):
         line = re.split(r"[;#]", raw, 1)[0].strip()
@@ -175,7 +208,7 @@ def assemble(text):
         w = encode(mn, ops, sym, ln)
         words.append(w)
         listing.append((a, w, src))
-    return words, listing
+    return words, listing, sym
 
 
 if __name__ == "__main__":

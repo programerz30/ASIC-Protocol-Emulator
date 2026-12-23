@@ -2,8 +2,11 @@
 import os
 
 from asm import assemble
-from model import Model
-from slaves import I2cSlave, SpiSlave
+from model import Model, System
+from pack import pack
+from testutil import crc16_reference, crc_program
+from slaves import I2cSlave, SpiMaster, SpiSlave
+from timing import check_text, check_file
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)           # repository root
@@ -219,6 +222,136 @@ def test_i2c_master():
         if m.halted:
             break
     assert m.halted and m.out == 0xEE and slave.received == []
+
+
+def decode_ws2812(samples, pin=0):
+    """Return (bytes, rise-to-rise gaps, final low time) of a WS2812 waveform."""
+    bits = [(s >> pin) & 1 for s in samples]
+    rises = [i for i in range(1, len(bits)) if bits[i - 1] == 0 and bits[i] == 1]
+    falls = [i for i in range(1, len(bits)) if bits[i - 1] == 1 and bits[i] == 0]
+    widths = [f - r for r, f in zip(rises, falls)]
+    value = [1 if w > 30 else 0 for w in widths]
+    data = [int("".join(map(str, value[i:i + 8])), 2) for i in range(0, len(value), 8)]
+    return data, widths, [b - a for a, b in zip(rises, rises[1:])], len(bits) - falls[-1]
+
+
+def test_ws2812():
+    """The LED driver sends green, red, blue with the WS2812 timing, then latches."""
+    with open(os.path.join(ROOT, "programs", "ws2812.asm")) as f:
+        words = assemble(f.read())[0]
+    m = Model(words)
+    trace = m.run(10000)
+    data, widths, gaps, low_at_end = decode_ws2812(trace)
+    assert data == [0xA5, 0x3C, 0x81]                  # G, R, B
+    assert set(widths) == {20, 40}                     # 0.40 us and 0.80 us at 50 MHz
+    assert gaps.count(64) == 2 and set(gaps) == {62, 64}   # 1.24 us per bit; 1.28 us across the two byte boundaries
+    assert low_at_end > 2500                           # more than 50 us of reset/latch
+
+
+def test_spi_slave():
+    """spi_slave.asm answers a behavioural SPI master: both bytes must arrive."""
+    with open(os.path.join(ROOT, "programs", "spi_slave.asm")) as f:
+        words = assemble(f.read())[0]
+    for sent in (0x3C, 0x00, 0xFF, 0x81):
+        master, m, pins = SpiMaster(sent), Model(words), SpiMaster.initial
+        for _ in range(1000):
+            m.tick(pins)
+            pins = master.drive(m)
+            if m.halted:
+                break
+        assert m.halted
+        assert m.out == sent, f"slave received {m.out:#x}"
+        assert master.rx == 0xA5, f"master received {master.rx:#x}"
+
+
+def test_timing_checker_proves_the_demo_programs():
+    for name in ("uart_tx.asm", "spi_master.asm", "ws2812.asm", "multi_core0.asm"):
+        ok, report, _ = check_file(os.path.join(ROOT, "programs", name))
+        assert ok, name + "\n" + "\n".join(report)
+
+
+def test_timing_checker_catches_wrong_timing():
+    with open(os.path.join(ROOT, "programs", "uart_tx.asm")) as f:
+        src = f.read()
+    ok, report, _ = check_text(src.replace("wait BITW-3", "wait BITW-2"))     # one cycle too slow
+    assert not ok and any("FAIL" in line and "loop bitloop 16" in line for line in report)
+    ok, report, _ = check_text(src.replace("wait BITW-1      ; 1 (clrp)", "wait BITW        ; 1 (clrp)"))   # start bit one cycle long
+    assert not ok and any("FAIL" in line and "gap-multiple" in line for line in report)
+
+
+def test_timing_checker_flags_input_dependent_control():
+    for name, why in (("uart_rx.asm", "flag"), ("autobaud_tx.asm", "edge"), ("spi_slave.asm", "edge")):
+        _, report, res = check_file(os.path.join(ROOT, "programs", name))
+        assert res["stop"] is not None and why in res["stop"][2], name
+
+
+def test_branch_on_zero():
+    m, _ = run("ldi r0, 3\nldi r1, 0\nloop: addi r1, 1\naddi r0, -1\nbrnz r0, loop\nhalt")
+    assert m.regs[1] == 3 and m.regs[0] == 0
+    m, _ = run("ldi r0, 0\nbrz r0, yes\nouti 1\nhalt\nyes: outi 2\nhalt")
+    assert m.out == 2
+    m, _ = run("ldi r0, 5\nbrz r0, yes\nouti 1\nhalt\nyes: outi 2\nhalt")
+    assert m.out == 1
+
+
+def test_crc_unit():
+    # published check value: CRC-16/USB of "123456789" is 0xB4C8 (final XOR 0xFFFF)
+    assert crc16_reference(b"123456789") ^ 0xFFFF == 0xB4C8
+    m, _ = run(crc_program(b"1234"), max_cycles=2000)          # short enough to fit the model's memory
+    assert (m.regs[3] << 8 | m.regs[2]) == crc16_reference(b"1234")
+    # another polynomial and start value: USB's 5-bit CRC (reflected 0x14, init 0x1F)
+    m, _ = run(crc_program(b"\x5a\xc3", poly=0x14, init=0x1F), max_cycles=2000)
+    assert (m.regs[3] << 8 | m.regs[2]) == crc16_reference(b"\x5a\xc3", poly=0x14, init=0x1F)
+
+
+def test_core_number_and_standalone_mailbox():
+    m, _ = run("core r0\nmput 1, r0\nmget r1, 1\nhalt")
+    assert m.regs[0] == 0 and m.regs[1] == 0      # alone, the mailbox always reads 0
+
+
+def test_two_cores_share_pins_and_mailbox():
+    core0 = assemble("claim 0x0F\nldi r0, 0x77\nmput 0, r0\nouti 0x05\nwait 40\nhalt")[0]
+    core1 = assemble("claim 0xF0\ncore r3\nwait2: mget r1, 0\nbrz r1, wait2\nouti 0xA0\nhalt")[0]
+    s = System(pack([core0, core1]))
+    assert len(s.cores) == 2
+    s.run(500)
+    assert s.halted
+    assert s.out == 0xA5                          # low nibble from core 0, high nibble from core 1
+    assert s.cores[1].regs[1] == 0x77             # the mailbox value reached core 1
+    assert s.cores[1].regs[3] == 1                # CORE returns the core number
+
+
+def test_claim_priority_and_late_effect():
+    # both claim pin 0 in the same cycle: the lower core number wins
+    core0 = assemble("claim 0x01\nouti 0x00\nwait 30\nhalt")[0]
+    core1 = assemble("claim 0x01\nouti 0x01\nwait 30\nhalt")[0]
+    s = System(pack([core0, core1]))
+    s.run(200)
+    assert s.out & 1 == 0 and s.own_pin[0] == 0
+    # a claim takes effect one cycle after the CLAIM instruction runs
+    core0 = assemble("wait 10\nhalt")[0]
+    core1 = assemble("outi 0xFF\nclaim 0x01\nnop\nwait 3\nhalt")[0]
+    s = System(pack([core0, core1]))
+    seen = [s.tick() & 1 for _ in range(6)]
+    assert seen == [0, 0, 1, 1, 1, 1]   # outi runs in tick 0, claim in tick 1, ownership moves after tick 2's update
+
+
+def test_two_cores_run_two_uarts_at_once():
+    """Core 0 sends 'A' on pin 0 at 16 cycles/bit while core 1 sends 'Z' on pin 1 at 24 cycles/bit."""
+    progs = []
+    for name in ("multi_core0.asm", "multi_core1.asm"):
+        with open(os.path.join(ROOT, "programs", name)) as f:
+            progs.append(assemble(f.read())[0])
+    s = System(pack(progs))
+    trace = s.run(2000, pad_after_halt=4)
+    assert s.halted
+    assert decode_uart(trace, pin=0, bitw=16) == 0x41
+    assert decode_uart(trace, pin=1, bitw=24) == 0x5A
+
+
+def test_single_core_image_has_one_core():
+    assert len(System(assemble("halt")[0]).cores) == 1
+    assert len(System(pack([assemble("halt")[0]] * 3)).cores) == 3
 
 
 if __name__ == "__main__":
