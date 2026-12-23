@@ -26,7 +26,17 @@ at exactly that rate, with no bit time written into the program.
 
 **Instructions** (full table and encodings in `docs/isa.md`): `LDI ADDI MOV ADD SUB AND OR XOR NOT SHL SHR SHRF SHLF`,
 `OUT OUTI SETP CLRP PUT PUTH`, `IN SAMP SAMPA`, `WAIT WAITR WAITE GETD`, `PULL FREE ODH`, `JMP BRF BRNF DJNZ`,
-`NOP HALT`.
+`CLAIM CLAIMA MPUT MGET CORE`, `BRZ BRNZ`, `CRCW CRCR CRCB`, `NOP HALT`.
+
+**Four cores.** The chip contains four identical cores sharing the pins, a 4-byte mailbox and the program memory
+(split into one 64-word bank per core). A core starts only if the loaded image reaches its bank, so a program of up
+to 64 words runs on core 0 alone. After reset core 0 owns every pin; a core takes pins with `CLAIM` (output pins) and
+`CLAIMA` (aux pins), and cores pass data with `MPUT` / `MGET`. Several protocols can therefore run at the same time,
+for example a UART at one speed on pin 0 and another at a different speed on pin 1. `tools/pack.py` builds a loader
+image from one program per core. Claims and mailbox writes take effect one cycle after the instruction.
+
+**Branch on zero and a CRC unit.** `BRZ` / `BRNZ` branch on any register, and a programmable CRC unit (`CRCW`, `CRCB`,
+`CRCR`: reflected, LSB first, 16-bit register and polynomial) covers USB's CRC-5 and CRC-16 and other short CRCs.
 
 **Open-drain pins.** Three bidirectional pins (`uio[3]`, `uio[6]`, `uio[7]`) can be pulled low or released
 by the program (`PULL`, `FREE`, `ODH`) and read back (`SAMPA`), which is what shared-wire protocols such as I2C
@@ -46,7 +56,7 @@ when CS_N goes high. An incomplete last word is discarded; loading again replace
 | `uio[0]` | in | loader SCK |
 | `uio[1]` | in | loader MOSI |
 | `uio[2]` | in | loader CS_N |
-| `uio[3]` | open-drain | aux pin 0 (I2C SDA) |
+| `uio[3]` | open-drain | aux pin 0 (I2C SDA); owned by one core at a time |
 | `uio[6]` | open-drain | aux pin 1 (I2C SCL) |
 | `uio[7]` | open-drain | aux pin 2 |
 | `uio[4]` | out | running |
@@ -65,10 +75,17 @@ when CS_N goes high. An incomplete last word is discarded; loading again replace
 6. `i2c_master.asm` is an I2C master (write transaction) with SDA on `uio[3]` and SCL on `uio[6]`: START, address
    0x50 + write, data byte 0x3C, STOP, honouring clock stretching. `uo_out` shows 0xAA when both bytes were
    acknowledged and 0xEE on a NACK. SDA and SCL need external pull-up resistors to 3.3 V.
+7. `spi_slave.asm` makes the chip an SPI slave (mode 0): SCK on `ui_in[0]`, MOSI on `ui_in[1]`, CS_N on `ui_in[2]`,
+   MISO on `uo_out[0]`. It returns 0xA5 and shows the byte it received on `uo_out` when the transaction ends.
+8. `ws2812.asm` drives one WS2812 LED from `uo_out[0]` at a 50 MHz clock: green 0xA5, red 0x3C, blue 0x81.
+9. `multi_core0.asm` + `multi_core1.asm` run on two cores at once: core 0 sends 'A' on `uo_out[0]` at 16 cycles per bit,
+   core 1 sends 'Z' on `uo_out[1]` at 24 cycles per bit, started by a mailbox message from core 0.
+   Build the image with `python3 tools/pack.py programs/multi_core0.asm programs/multi_core1.asm -o image.hex`.
 
 Verification: `tools/lockstep.py` runs programs on the Verilog and on a cycle-accurate Python model and compares
 the full state every cycle (including 300 random programs); `tools/test_top.py` does the same through the real
-top level with SPI loading; `tools/mutation_check.py` injects 30 bugs to show the checkers catch them.
+top level with SPI loading; `tools/timing.py` proves the exact timing of the transmitter-type programs for all inputs;
+`tools/mutation_check.py` injects 46 bugs to show the checkers catch them.
 
 ## External hardware
 

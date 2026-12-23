@@ -1,4 +1,4 @@
-# pemu: a pin-and-timing protocol emulator (ISA v0.5, draft)
+# pemu: a pin-and-timing protocol emulator (ISA v0.6, draft)
 
 A tiny cycle-exact CPU whose instructions are about pins and time. The protocol
 (UART, SPI, I2C...) lives in the program, not in the silicon.
@@ -53,12 +53,63 @@ So the time between two events is the number of instructions between them plus t
 | E | `PULL n` | n = 0..2 | pull aux pin n low (func 3) |
 | E | `FREE n` | n = 0..2 | release aux pin n: high-impedance, an external pull-up makes it high (func 4) |
 | E | `ODH n, rs` | n = 0..2 | pull aux pin n low if rs[7] = 0, release it if rs[7] = 1 (func 5) |
-| F | `HALT` | | stop (used in simulation) |
+| E | `CLAIM imm8` | | this core takes over the output pins set in the mask (func 6; mask in bits 11:4) |
+| E | `CLAIMA imm3` | | ... and the aux pins set in the mask (func 7; mask in bits 6:4) |
+| E | `MPUT slot, rs` | slot = 0..3 | mailbox slot = rs (func 8; slot bits 9:8, rs bits 5:4) |
+| E | `MGET rd, slot` | slot = 0..3 | rd = mailbox slot (func 9) |
+| E | `CORE rd` | | rd = this core's number 0..3 (func 10) |
+| E | `BRZ rs, addr` | addr = 0..63 | branch if rs = 0 (func 11; rs bits 11:10, addr bits 9:4) |
+| E | `BRNZ rs, addr` | addr = 0..63 | branch if rs != 0 (func 12) |
+| E | `CRCW part, rs` | part = clo, chi, plo, phi | write one byte of the CRC register or of the polynomial (func 13) |
+| E | `CRCR rd, lo\|hi` | | rd = one byte of the CRC register (func 14) |
+| E | `CRCB rs` | | shift bit 0 of rs into the CRC (func 15) |
+| F | `HALT` | | stop. Opcode F is the *only* encoding the hardware decodes as HALT regardless of bits 11:0, so those bits are
+|   |   |   | reserved: a future revision may use F with non-zero bits 11:8 as a second extension page. Programs must not rely on them. |
 
 ALU functions: `MOV`(0) `ADD`(1) `SUB`(2) `AND`(3) `OR`(4) `XOR`(5), all `rd, rs`;
 `NOT`(6) `SHL`(7) `SHR`(8) `SHRF`(9) `SHLF`(10), all `rd` only. `SHRF rd` shifts F into the top bit and
 `SHLF rd` shifts it into the bottom bit: that is how a receiver builds up a byte, `SAMP pin` then
 `SHRF r0` for LSB-first (UART) or `SHLF r2` for MSB-first (SPI).
+
+## Several cores (the PIO-style answer)
+
+The chip has **four identical cores**. Program memory is split into banks of 64 words and core *i* runs from bank
+*i*. A core only exists if the loaded image reaches its bank, so a program of up to 64 words runs on core 0 alone,
+exactly as before. `python3 tools/pack.py core0.asm core1.asm -o image.hex` builds an image (each program is padded
+with HALT to a whole bank).
+
+Cores share three things, with simple rules:
+
+* **Pins.** Every core has its own output register, but pin *n* shows the register of the core that *owns* it. After
+  reset core 0 owns every pin; `CLAIM mask` (output pins) and `CLAIMA mask` (aux pins) take pins over. All cores see the
+  same inputs. This lets, say, a UART and an I2C slave run side by side without interfering.
+* **Mailbox.** Four byte slots, written with `MPUT`, read with `MGET`, visible to every core.
+* **Timing of shared writes.** Claims and mailbox writes take effect **one cycle later** than core-private state: a value
+  written by `MPUT` can first be read by `MGET` two cycles after the `MPUT`. If several cores write the same thing in the
+  same cycle, the lowest core number wins. `CORE rd` returns the core's own number, so one image can serve several cores.
+
+## Branch on zero and the CRC unit (for data-dependent protocols)
+
+The first instruction sets could only branch on a sampled input or a counter. `BRZ` / `BRNZ` branch on any register, which
+makes bit stuffing, packet parsing and checksum tests possible. The **CRC unit** is a 16-bit register with a
+programmable polynomial (reflected, LSB first): `CRCW` loads the start value and the polynomial a byte at a time, `CRCB r`
+shifts one data bit through it (feedback = crc[0] xor bit; crc = crc >> 1, xor poly when the feedback is 1) and `CRCR`
+reads the result. It covers USB's CRC-5 (poly 0x14, start 0x1F) and CRC-16 (poly 0xA001, start 0xFFFF), the CRC-16
+family generally, and shorter CRCs. The model is checked against the published CRC-16/USB check value 0xB4C8.
+
+## Extending the architecture
+
+Everything is built so it can be grown after the fact:
+
+* **Width of the system** is two parameters: `NC` (cores) and `BAW` (bank size) in `src/tt_um_pemu.v`; the core takes
+  `AW` and `CORE_ID`.
+* **A new instruction** touches four places and their tests: the tables in `tools/isa.py`, the encoder in
+  `tools/asm.py`, the semantics in `tools/model.py`, and the decode in `src/pemu_core.v`; then add the fuzzer's generator
+  line in `tools/lockstep.py` and a bug-injection entry in `tools/mutation_check.py`. The Verilog is correct when the
+  lockstep check agrees with the model.
+* **Free encoding space:** the EXT page (opcode E) has 16 functions and all 16 are used; the reserved HALT bits (above) are
+  the planned second page. Opcode 0xE with its operand bits is the natural place for a 32-bit CRC unit, a FIFO or a
+  second timer.
 
 ## Open-drain pins (for I2C and other shared lines)
 
@@ -113,12 +164,14 @@ the host reloads it each time.
 - `tools/isa.py` : instruction encodings, shared by the assembler and the model
 - `tools/asm.py` : assembler (`python3 tools/asm.py programs/uart_tx.asm -o uart_tx.hex`)
 - `tools/model.py` : cycle-accurate golden model; the Verilog must match it cycle for cycle
-- `programs/` : demo programs (`uart_tx.asm`, `uart_rx.asm`, `autobaud_tx.asm`, `spi_master.asm`, `i2c_master.asm`)
+- `programs/` : demo programs (`uart_tx.asm`, `uart_rx.asm`, `autobaud_tx.asm`, `spi_master.asm`, `spi_slave.asm`, `i2c_master.asm`, `ws2812.asm`)
 - `tb/` : Verilog harnesses (`tb_lockstep.v` for the core, `tb_top.v` for the real top level with SPI loading)
 - `tools/test_pemu.py` : model + assembler tests
 - `tools/lockstep.py` : runs programs on Verilog AND model, compares full state every cycle
 - `tools/test_top.py` : system-level check of the top level, programs loaded over SPI
-- `tools/mutation_check.py` : injects 30 bugs (22 core, 8 loader/top) to prove the checkers catch them
+- `tools/pack.py` : packs one program per core into a single loader image
+- `tools/timing.py` : static cycle-budget checker; programs carry `;@` timing claims that it proves for all inputs
+- `tools/mutation_check.py` : injects 46 bugs (32 core, 14 system level) to prove the checkers catch them
 
 Run everything from the repository root: `python3 tools/test_pemu.py`, `python3 tools/lockstep.py`,
 `python3 tools/test_top.py`, `python3 tools/mutation_check.py` (needs `iverilog`).
