@@ -8,6 +8,7 @@
 
 import os
 import sys
+from types import SimpleNamespace
 
 import cocotb
 from cocotb.clock import Clock
@@ -16,7 +17,8 @@ from cocotb.triggers import ClockCycles
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tools"))
 from asm import assemble  # noqa: E402
-from slaves import I2cSlave, SpiSlave  # noqa: E402
+from pack import pack  # noqa: E402
+from slaves import I2cSlave, SpiMaster, SpiSlave  # noqa: E402
 
 CS_HIGH = 0b100          # uio_in: CS_N high, SCK low, MOSI low
 
@@ -176,3 +178,46 @@ async def test_i2c_master(dut):
         if addr == 0x50:
             assert slave.addr_bytes == [0xA0] and slave.received == [0x3C]
             assert (slave.starts, slave.stops) == (1, 1)
+
+
+@cocotb.test()
+async def test_ws2812(dut):
+    """ws2812.asm drives one LED: green A5, red 3C, blue 81, 0.4/0.8 us high pulses at 50 MHz."""
+    await start(dut, ui_idle=0)
+    await load(dut, program("ws2812.asm"))
+    outs = await run(dut, 4600)
+    bits = [o & 1 for o in outs]
+    rises = [i for i in range(1, len(bits)) if bits[i - 1] == 0 and bits[i] == 1]
+    falls = [i for i in range(1, len(bits)) if bits[i - 1] == 1 and bits[i] == 0]
+    widths = [f - r for r, f in zip(rises, falls)]
+    assert len(widths) == 24 and set(widths) == {20, 40}
+    value = [1 if w > 30 else 0 for w in widths]
+    data = [int("".join(map(str, value[i:i + 8])), 2) for i in range(0, 24, 8)]
+    assert data == [0xA5, 0x3C, 0x81]
+    assert halted(dut) == 1
+
+
+@cocotb.test()
+async def test_spi_slave(dut):
+    """spi_slave.asm answers a scripted SPI master on the real pins: the chip is the device."""
+    for sent in (0x3C, 0x81):
+        await start(dut, ui_idle=0b100)
+        await load(dut, program("spi_slave.asm"))
+        master, pins = SpiMaster(sent), SpiMaster.initial
+        for _ in range(400):
+            dut.ui_in.value = pins                    # SCK, MOSI, CS_N from the master
+            await ClockCycles(dut.clk, 1)
+            pins = master.drive(SimpleNamespace(out=int(dut.uo_out.value)))
+        assert master.rx == 0xA5, f"master received {master.rx:#x}"
+        assert int(dut.uo_out.value) == sent and halted(dut) == 1
+
+
+@cocotb.test()
+async def test_two_cores(dut):
+    """Two cores at once: core 0 sends 'A' on pin 0 at 16 cycles/bit, core 1 sends 'Z' on pin 1 at 24 cycles/bit."""
+    await start(dut, ui_idle=0)
+    await load(dut, pack([program("multi_core0.asm"), program("multi_core1.asm")]))
+    outs = await run(dut, 700)
+    assert decode_uart([o & 1 for o in outs], 16) == 0x41
+    assert decode_uart([(o >> 1) & 1 for o in outs], 24) == 0x5A
+    assert halted(dut) == 1
