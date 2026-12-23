@@ -9,6 +9,10 @@ module tb_lockstep;
     reg  [7:0] pins_in = 8'd0;
     reg  [2:0] aux_in  = 3'd0;
     wire [2:0] aux_oe;
+    wire [7:0] claim_pins, mbx_data;
+    wire [2:0] claim_aux;
+    wire       mbx_we;
+    wire [1:0] mbx_idx;
     wire [7:0] pins_out;
     wire [7:0] imem_addr;
     wire       halted;
@@ -19,6 +23,8 @@ module tb_lockstep;
 
     pemu_core dut (.clk(clk), .rst(rst), .pins_in(pins_in), .pins_out(pins_out),
                    .aux_in(aux_in), .aux_oe(aux_oe),
+                   .mbx_rdata(32'd0), .claim_pins(claim_pins), .claim_aux(claim_aux),
+                   .mbx_we(mbx_we), .mbx_idx(mbx_idx), .mbx_data(mbx_data),
                    .imem_addr(imem_addr), .imem_data(imem_data), .halted(halted));
 
     always #5 clk = ~clk;
@@ -46,9 +52,10 @@ module tb_lockstep;
             pins_in = stim[n][7:0];         // input applied during cycle n
             aux_in  = stim[n][10:8];
             @(posedge clk); #1;             // end of cycle n: sample state
-            $fwrite(fd, "%02x %02x%02x%02x%02x %0d %02x %04x %0d %0d\n",
+            $fwrite(fd, "%02x %02x%02x%02x%02x %0d %02x %04x %0d %0d %02x %x %0d %0d %02x\n",
                     dut.pc, dut.regs[0], dut.regs[1], dut.regs[2], dut.regs[3],
-                    dut.f, pins_out, dut.d, halted, aux_oe);
+                    dut.f, pins_out, dut.d, halted, aux_oe,
+                    claim_pins, claim_aux, mbx_we, mbx_idx, mbx_data);
         end
         $fclose(fd);
         $finish;
