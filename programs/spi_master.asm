@@ -10,6 +10,10 @@
 ;   low  phase : clrp(1) djnz(1) puth(1) shl(1) wait(HALF-4)      = HALF
 ;   high phase : setp(1) samp(1) shlf(1) wait(HALF-3)             = HALF
 
+;@ deterministic
+;@ loop bitloop 12
+;@ pin 0 gap-multiple 6 from bitloop until done
+
 .equ SCK   0
 .equ MOSI  1
 .equ CS    2
@@ -38,5 +42,6 @@ bitloop:
 
         wait HALF
         setp CS          ; deselect
+done:
         out  r2          ; show the received byte
         halt
