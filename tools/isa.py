@@ -1,4 +1,4 @@
-"""pemu ISA v0.5 (draft) - single source of truth.
+"""pemu ISA v0.6 (draft) - single source of truth.
 
 Both the assembler (asm.py) and the golden reference model (model.py) import
 this file, so the two can never disagree about encodings.
@@ -36,7 +36,20 @@ EXT_FUNCS = {
     "PULL": 3,   # drive aux pin n low (open-drain pull-down)
     "FREE": 4,   # release aux pin n (high-impedance; an external pull-up brings it high)
     "ODH": 5,    # aux pin n: pull low if rs[7] == 0, release if rs[7] == 1
+    "CLAIM": 6,  # this core takes over the output pins in an 8-bit mask
+    "CLAIMA": 7, # ... and the aux pins in a 3-bit mask
+    "MPUT": 8,   # shared mailbox slot = register
+    "MGET": 9,   # register = shared mailbox slot
+    "CORE": 10,  # register = this core's number
+    "BRZ": 11,   # branch if register == 0   (6-bit target)
+    "BRNZ": 12,  # branch if register != 0   (6-bit target)
+    "CRCW": 13,  # write a byte of the CRC register or of the polynomial
+    "CRCR": 14,  # read a byte of the CRC register
+    "CRCB": 15,  # shift one data bit (register bit 0) into the CRC
 }
+CRC_SEL = {"CLO": 0, "CHI": 1, "PLO": 2, "PHI": 3}   # CRCW selectors
+NCORES = 4          # cores in the full system
+BANK_WORDS = 64     # program words per core
 AUX_PINS = 3        # aux pins 0..2 = uio[3], uio[6], uio[7]
 EDGE_MODES = {"RISE": 0, "FALL": 1, "ANY": 2}
 BYTE_SEL = {"LO": 0, "HI": 1}
