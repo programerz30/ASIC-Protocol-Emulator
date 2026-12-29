@@ -3,7 +3,7 @@ project:
   title:        "pemu: cycle-exact protocol emulator"      # Project title
   author:       "Justin"      # Your name
   discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  "Programmable pin-and-timing CPU with an edge timer; emulates UART, SPI and more from a program loaded over SPI."      # One line description of what your project does
+  description:  "Four-core programmable pin-and-timing processor with an edge timer, CRC unit and open-drain pins; emulates UART, SPI, I2C and more from programs loaded over SPI."      # One line description of what your project does
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
   clock_hz:     50000000       # Clock frequency in Hz (or 0 if not applicable)
 
