@@ -1,0 +1,11 @@
+# Unbounded proof of the core's timing and safety properties (see the FORMAL block in src/pemu_core.v).
+# Run from the repository root:   yosys -q -l formal.log formal/prove_core.ys
+# Proof by temporal induction on Yosys's built-in SAT engine: it ends with "Induction step proven: SUCCESS!"
+# if every assertion holds for ALL instruction sequences and ALL input values.
+read_verilog -formal -D FORMAL src/pemu_core.v
+chparam -set AW 6 pemu_core
+prep -top pemu_core
+memory_map
+async2sync
+dffunmap
+sat -tempinduct -prove-asserts -set-init-zero -maxsteps 10 -verify
