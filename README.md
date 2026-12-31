@@ -24,8 +24,8 @@ programmable **CRC unit**, **branch on zero**, and **open-drain pins** for share
 | Drive and read pins | 8 inputs (through a 2-flop synchronizer), 8 outputs, single-bit `SETP`/`CLRP`/`PUT`/`PUTH`, whole-bus `OUT`/`OUTI`, flag sampling with `SAMP`. |
 | Measure | `WAITE pin, rise\|fall\|any` waits for an edge and captures the cycles since the previous edge in a 16-bit register (saturating). `WAITR` can then wait for that *measured* time. |
 | Shared-wire buses | Three open-drain pins (`PULL`, `FREE`, `ODH`, read back with `SAMPA`): the chip only pulls a line low or releases it. |
-| Run protocols side by side | Four cores, one 64-word program bank each. Pins have an owner (`CLAIM`), cores talk through a 4-byte mailbox (`MPUT`/`MGET`). |
-| Data-dependent protocols | `BRZ`/`BRNZ` branch on any register; a programmable CRC unit (`CRCW`/`CRCB`/`CRCR`) handles USB-style CRC-5 and CRC-16. |
+| Run protocols side by side | Four cores, one 128-word program bank each. Pins have an owner (`CLAIM`), cores talk through a 4-byte mailbox (`MPUT`/`MGET`). |
+| Data-dependent protocols | `BRZ`/`BRNZ` branch on any register; a programmable 32-bit CRC unit (`CRCW`/`CRCB`/`CRCR`) handles Ethernet CRC-32, USB CRC-5 and CRC-16. |
 | Reprogrammable | The program is loaded over a 3-pin SPI-style interface after reset; loading again replaces it. |
 
 ### Example programs (all in [`programs/`](programs))
@@ -60,15 +60,15 @@ Verilog must agree on the *complete architectural state after every clock cycle*
 3. **cocotb tests** (`test/`, run by the Tiny Tapeout CI): ten tests on the real pins: UART TX/RX, autobaud,
    SPI master and slave, I2C (with external pull-ups and a slave modelled around `uio_oe`), WS2812, PS/2, two cores at
    once and reload. The CI also runs them on the **gate-level netlist** after layout (`gl_test`).
-4. **Bug injection** (`tools/mutation_check.py`): to check that the checks themselves work, 46 plausible bugs are
+4. **Bug injection** (`tools/mutation_check.py`): to check that the checks themselves work, 52 plausible bugs are
    inserted into the RTL one at a time, in a temporary copy (off-by-one waits, swapped edge polarity, missing
    saturation, wrong open-drain polarity, a CRC that ignores the data bit, a mailbox that ignores the slot, the wrong
-   core winning a tie, the loader sampling the wrong clock edge, and so on). **All 46 are caught.**
+   core winning a tie, the loader sampling the wrong clock edge, and so on). **All 52 are caught.**
 
 Bug injection kept finding holes in our own tests, which is what it is for. The first run missed 2 of 15 bugs
 (a shift that ignored the flag, and a timer that did not saturate) because the random programs rarely exercised
 them; a later round missed a loader bug (a partial word at the end of a frame was not discarded); and the first
-round on the multi-core hardware missed 8 of 46 (the CRC unit, mailbox slots, core numbers, tie-breaking between
+round on the multi-core hardware missed 8 of 46 at the time (the CRC unit, mailbox slots, core numbers, tie-breaking between
 cores, and an image of exactly one bank). Each was fixed with a directed test, then re-checked.
 
 5. **Static timing checker** (`tools/timing.py`): because every instruction has a known length, the exact timing of
@@ -104,20 +104,44 @@ cores, and an image of exactly one bank). Each was fixed with a directed test, t
 | Utilisation | about 10.5% of the 8x4 area |
 | Cells | about 6,100 (excluding fill and tap cells), of which about 1,200 flip-flops |
 
-**Four-core revision** (this repository): **layout results are not in yet.** The design lints clean and passes every
-simulation check above. A quick synthesis with generic cells gives about 14,400 cells (4,900 flip-flops), against about
-3,200 for the single-core design at the same stage, so, if the real flow scales the way it did last time, the
-utilisation should rise to roughly 40 to 45% of the slot. That is an estimate, not a result: this section is updated
-with the real numbers once the flow has run. The `clock_hz` in `info.yaml` is a 50 MHz target and detailed timing
-reports have not been analysed yet.
+**Four-core revision with 64-word banks** (the previous revision, run through the flow):
 
-The brief says winners take a full 8x4 slot and favours designs that make the most of it; the single-core design used
-about a tenth, which is why the multi-core hardware was added.
+| Item | Result |
+|---|---|
+| Hardening (`gds`) | passes |
+| Precheck | passes, all 10 checks |
+| Gate-level test (`gl_test`) | passes: all 10 cocotb tests on the post-layout netlist |
+| Linter | clean (the earlier 106 warnings came from a `timescale` directive in our sources and are gone) |
+| Utilisation | 43.3% of the 8x4 area |
+| Cells | 26,156 (excluding fill and tap cells), of which 4,927 flip-flops |
+| Wire length | about 1.46 m |
+
+Timing from that run (clock period 20 ns): **worst setup slack +6.44 ns** at the slowest corner (1.08 V, 125 C) and
++9.47 / +10.25 ns at the typical and fast corners, **worst hold slack +0.088 ns** at the fast corner, with zero setup and
+hold violations. The setup slack suggests the logic could run noticeably faster than 50 MHz, but that has not been tried:
+the flow optimises to the clock it is given, so only a run at a higher clock would show the real limit.
+
+About 4,100 of the flip-flops are the 4 x 64-word program memory; the four cores themselves are small. Before the
+run, a synthesis estimate with generic cells gave about 14,400 cells and 4,900 flip-flops, which we scaled to expect
+roughly 40 to 45% utilisation; the flow's 43.3% and 26,156 cells agree with that. The flow also inserts about 5,000
+delay cells (about one per flip-flop, the same ratio as in the single-core run), most likely to fix hold timing; we
+have not examined this.
+
+**Current source: 128-word banks, 32-bit CRC unit, PC-relative branch-on-zero.** This revision has **not** been through the
+flow yet; the results above are for the previous one. Its synthesis estimate with generic cells is about 23,600 cells and
+9,200 flip-flops (against 14,400 and 4,900 for the revision above); scaling by the ratio the flow showed last time
+(26,156 real cells for 14,400 estimated) predicts roughly 43,000 cells and about 70% utilisation. That is a prediction, not a
+result; this section is updated with the flow's numbers once it has run.
+
+The brief says winners take a full 8x4 slot and favours designs that make the most of it. The single-core design used
+about a tenth and the four-core design with 64-word banks about 43%. Bigger banks are the way the rest of the area is used:
+program memory is what limits which protocols fit (the I2C master already takes 46 words), so more of it is what makes
+the larger programs from the brief possible, rather than adding circuits for any one protocol.
 
 ## Limitations
 
 * No silicon testing: everything so far is simulation, gate-level simulation and the Tiny Tapeout layout checks.
-* 64 words of program memory per core (256 in all), 8-bit data, 4 registers per core. No FIFOs: data buffering is in registers.
+* 128 words of program memory per core (512 in all), 8-bit data, 4 registers per core. No FIFOs: data buffering is in registers.
 * The edge timer watches the 8 dedicated inputs, not the open-drain pins. Cores see the same inputs and share pins by ownership, so two cores cannot drive one pin at once.
 * The low-speed USB, 10 Mbit Ethernet, CAN, SWD and JTAG protocols from the brief are not implemented; see `docs/roadmap.md` for what exists and what is missing.
 * I2C is a single-master write demo (no multi-master arbitration, no read transaction yet); SPI is mode 0 only.
