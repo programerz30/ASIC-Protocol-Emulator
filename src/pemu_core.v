@@ -1,4 +1,4 @@
-// pemu_core : cycle-exact pin-and-timing processor (ISA v0.6, see ISA.md)
+// pemu_core : cycle-exact pin-and-timing processor (ISA v0.7, see ISA.md)
 //
 // Every instruction takes 1 cycle except WAIT/WAITR (k cycles) and WAITE
 // (until the requested input edge). The Python model (model.py) is the golden
@@ -50,7 +50,7 @@ module pemu_core #(
     reg [7:0]  prev_seen;          // sync1 one cycle ago (for edge detection)
     reg [15:0] since;              // cycles since previous capture (saturating)
     reg [15:0] d;                  // last captured interval (saturating)
-    reg [15:0] crc, poly;          // programmable CRC unit (reflected, LSB first)
+    reg [31:0] crc, poly;          // programmable 32-bit CRC unit (reflected, LSB first)
 
     assign imem_addr = pc;
 
@@ -109,10 +109,19 @@ module pemu_core #(
     wire [7:0] reg54   = regs[imem_data[5:4]];      // register named in bits 5:4 (MPUT, CRCW, CRCB)
     wire [7:0] core_num = CORE_ID;
     /* verilator lint_off UNUSEDSIGNAL */   // the upper bits are unused when AW < 8
-    wire [7:0] br_target = {2'b00, imem_data[9:4]};  // BRZ / BRNZ: 6-bit target
+    wire [7:0] br_off = {{2{imem_data[9]}}, imem_data[9:4]};   // BRZ / BRNZ: 6-bit signed offset from the next instruction
     /* verilator lint_on UNUSEDSIGNAL */
     wire       crc_fb   = crc[0] ^ reg54[0];
-    wire [15:0] crc_next = {1'b0, crc[15:1]} ^ (crc_fb ? poly : 16'd0);
+    wire [31:0] crc_next = {1'b0, crc[31:1]} ^ (crc_fb ? poly : 32'd0);
+    reg  [7:0]  crc_byte;                           // CRCR: the selected byte of the CRC register
+    always @(*) begin
+        case (imem_data[9:8])
+            2'd0:    crc_byte = crc[7:0];
+            2'd1:    crc_byte = crc[15:8];
+            2'd2:    crc_byte = crc[23:16];
+            default: crc_byte = crc[31:24];
+        endcase
+    end
     reg  [7:0] mbx_sel;                             // MGET: the selected mailbox byte
     always @(*) begin
         case (imem_data[9:8])
@@ -136,7 +145,7 @@ module pemu_core #(
             sync0 <= 8'd0; sync1 <= 8'd0; prev_seen <= 8'd0;
             aux0 <= 3'd0; aux1 <= 3'd0; aux_oe <= 3'd0;
             since <= 16'd0; d <= 16'd0;
-            crc <= 16'd0; poly <= 16'd0;
+            crc <= 32'd0; poly <= 32'd0;
             claim_pins <= 8'd0; claim_aux <= 3'd0; mbx_we <= 1'b0; mbx_idx <= 2'd0; mbx_data <= 8'd0;
         end else begin
             // ---- always running: synchronizer and edge timer
@@ -193,15 +202,19 @@ module pemu_core #(
                             EXT_MPUT:  begin mbx_we <= 1'b1; mbx_idx <= imem_data[9:8]; mbx_data <= reg54; end
                             EXT_MGET:  regs[rd] <= mbx_sel;
                             EXT_CORE:  regs[rd] <= core_num;
-                            EXT_BRZ:   if (a == 8'd0) pc <= br_target[AW-1:0];
-                            EXT_BRNZ:  if (a != 8'd0) pc <= br_target[AW-1:0];
-                            EXT_CRCW:  case (imem_data[9:8])
-                                           2'd0:    crc[7:0]   <= reg54;
-                                           2'd1:    crc[15:8]  <= reg54;
-                                           2'd2:    poly[7:0]  <= reg54;
-                                           default: poly[15:8] <= reg54;
+                            EXT_BRZ:   if (a == 8'd0) pc <= pc + 1'b1 + br_off[AW-1:0];
+                            EXT_BRNZ:  if (a != 8'd0) pc <= pc + 1'b1 + br_off[AW-1:0];
+                            EXT_CRCW:  case (imem_data[10:8])
+                                           3'd0:    crc[7:0]    <= reg54;
+                                           3'd1:    crc[15:8]   <= reg54;
+                                           3'd2:    crc[23:16]  <= reg54;
+                                           3'd3:    crc[31:24]  <= reg54;
+                                           3'd4:    poly[7:0]   <= reg54;
+                                           3'd5:    poly[15:8]  <= reg54;
+                                           3'd6:    poly[23:16] <= reg54;
+                                           default: poly[31:24] <= reg54;
                                        endcase
-                            EXT_CRCR:  regs[rd] <= imem_data[8] ? crc[15:8] : crc[7:0];
+                            EXT_CRCR:  regs[rd] <= crc_byte;
                             EXT_CRCB:  crc <= crc_next;
                             default:   ;
                         endcase

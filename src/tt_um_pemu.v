@@ -11,8 +11,8 @@
 //                pulled low or released by the core that owns them, readable with SAMPA
 //
 // Loading: hold CS_N low, clock in 16-bit words MSB first (word 0 first), raise CS_N.
-// The image is split into banks of 64 words: core i runs bank i. A core only starts if the
-// image is long enough to reach its bank, so a program of up to 64 words runs on core 0 alone.
+// The image is split into banks of 128 words: core i runs bank i. A core only starts if the
+// image is long enough to reach its bank, so a program of up to 128 words runs on core 0 alone.
 // At reset core 0 owns all pins; cores take pins with CLAIM / CLAIMA. Cores talk through a
 // 4-byte mailbox (MPUT / MGET). Claims and mailbox writes take effect one cycle after the
 // instruction (lowest core number wins a tie). See docs/isa.md.
@@ -27,8 +27,8 @@ module tt_um_programerz30_pemu (
     input  wire       rst_n
 );
     localparam NC  = 4;                       // cores
-    localparam BAW = 6;                       // address bits in one bank: 64 words per core
-    localparam AW  = 8;                       // whole program memory: 256 words
+    localparam BAW = 7;                       // address bits in one bank: 128 words per core
+    localparam AW  = 9;                       // whole program memory: 512 words
 
     wire rst = ~rst_n;
 
