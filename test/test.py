@@ -224,6 +224,21 @@ async def test_two_cores(dut):
 
 
 @cocotb.test()
+async def test_three_cores(dut):
+    """All three 128-word banks run, and core 2 can own output pin 2."""
+    programs = [
+        assemble("outi 0x01\nhalt")[0],
+        assemble("claim 0x02\nouti 0x02\nhalt")[0],
+        assemble("claim 0x04\nouti 0x04\nhalt")[0],
+    ]
+    await start(dut, ui_idle=0)
+    await load(dut, pack(programs))
+    outs = await run(dut, 40)
+    assert outs[-1] == 0x07
+    assert halted(dut) == 1
+
+
+@cocotb.test()
 async def test_ps2_host(dut):
     """ps2_host.asm receives keyboard frames (clock and data driven by the 'keyboard'): scan codes appear on uo_out."""
     await start(dut, ui_idle=0b11)

@@ -50,7 +50,7 @@ EXT_FUNCS = {
 # CRCW selectors: bytes 0..3 of the CRC register, then bytes 0..3 of the polynomial (CLO/CHI/PLO/PHI as in the 16-bit days)
 CRC_SEL = {"CLO": 0, "CHI": 1, "C2": 2, "C3": 3, "PLO": 4, "PHI": 5, "P2": 6, "P3": 7}
 CRC_BYTES = {"LO": 0, "HI": 1, "B2": 2, "B3": 3}      # CRCR selectors: which byte of the CRC register
-NCORES = 4          # cores in the full system
+NCORES = 3          # cores in the full system
 BANK_WORDS = 128    # program words per core
 AUX_PINS = 3        # aux pins 0..2 = uio[3], uio[6], uio[7]
 EDGE_MODES = {"RISE": 0, "FALL": 1, "ANY": 2}

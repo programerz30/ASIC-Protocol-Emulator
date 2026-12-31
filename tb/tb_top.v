@@ -21,7 +21,7 @@ module tb_top;
     reg [15:0] mem  [0:1023];
     reg [15:0] stim [0:131071];
     reg [8*256-1:0] progfile, infile, outfile;
-    integer cycles, words, reload, n, fd;
+    integer cycles, words, reload, expect_nwords, check_nwords, n, fd;
 
     task spi_word(input [15:0] w);
         integer i;
@@ -60,6 +60,7 @@ module tb_top;
         if (!$value$plusargs("words=%d", words))    words = 0;
         if (!$value$plusargs("cycles=%d", cycles))  cycles = 100;
         if (!$value$plusargs("reload=%d", reload))  reload = 0;
+        check_nwords = $value$plusargs("expect_nwords=%d", expect_nwords);
         if ($value$plusargs("in=%s", infile)) $readmemh(infile, stim);
         $readmemh(progfile, mem);
 
@@ -79,9 +80,10 @@ module tb_top;
         #1 uio_in[2] = 0; #100;              // CS_N low: start the real frame
         for (n = 0; n < words; n = n + 1) spi_word(mem[n]);
         #100 uio_in[2] = 1;                  // CS_N high: run
+        wait_core_running;                   // start the trace on the first core cycle
+        if (check_nwords && dut.nwords !== expect_nwords)
+            $fatal(1, "loader accepted %0d words; expected %0d", dut.nwords, expect_nwords);
 
-        @(posedge clk); #1;
-        wait_core_running;                   // cycle 0 ends at the next posedge
         for (n = 0; n < cycles; n = n + 1) begin
             ui_in = stim[n][7:0];
             uio_in[3] = stim[n][8];                 // aux pin 0 as seen on uio[3]

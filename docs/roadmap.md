@@ -33,10 +33,11 @@ architecture leaves open. It is deliberately honest about what is demonstrated a
 ## Area
 
 The brief says winners occupy a full 8x4 slot and favours designs that make the most of it. The first single-core
-revision used about 10% of the slot. The four-core revision is the response to that: it passes the layout flow, precheck
+revision used about 10% of the slot. The earlier four-core revision is the response to that: it passes the layout flow, precheck
 and gate-level test and uses 43.3% of the slot (26,156 cells, 4,927 flip-flops), most of it program memory. See the
-README for the figures. The current source goes further: 128-word banks (programs of 40 to 50 words already filled most of a 64-word bank), a
-32-bit CRC unit and PC-relative branch-on-zero, predicted at about 70% utilisation; its layout run is pending. A hardware
+README for the figures. The current source has three 128-word banks (384 words total), a 32-bit CRC unit and
+PC-relative branch-on-zero. The previous four-core, 128-word layout exceeded available area after post-CTS hold repair;
+the three-core revision is intended to reduce that footprint and still needs its own layout run. A hardware
 edge FIFO for receive-side protocols remains a possible next step, but each hardware change needs a new layout run and
 a new verification pass.
 

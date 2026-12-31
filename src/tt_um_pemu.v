@@ -1,4 +1,4 @@
-// Tiny Tapeout top level for pemu: up to four cores side by side.
+// Tiny Tapeout top level for pemu: up to three cores side by side.
 //
 //   ui_in[7:0]   protocol inputs   (every core sees them, through its own 2-flop synchronizer)
 //   uo_out[7:0]  protocol outputs  (each pin is driven by the core that OWNS it)
@@ -26,9 +26,9 @@ module tt_um_programerz30_pemu (
     input  wire       clk,
     input  wire       rst_n
 );
-    localparam NC  = 4;                       // cores
+    localparam NC  = 3;                       // cores
     localparam BAW = 7;                       // address bits in one bank: 128 words per core
-    localparam AW  = 9;                       // whole program memory: 512 words
+    localparam AW  = 9;                       // 9-bit loader address; physical memory is capped at 384 words
 
     wire rst = ~rst_n;
 
@@ -38,7 +38,7 @@ module tt_um_programerz30_pemu (
     wire          loading, loaded;
     wire [AW:0]   nwords;
 
-    spi_loader #(.AW(AW)) loader (
+    spi_loader #(.AW(AW), .MAX_WORDS(NC*(1<<BAW))) loader (
         .clk(clk), .rst(rst),
         .sck(uio_in[0]), .mosi(uio_in[1]), .cs_n(uio_in[2]),
         .we(we), .waddr(waddr), .wdata(wdata),
@@ -113,11 +113,12 @@ module tt_um_programerz30_pemu (
     wire [2:0] aux_oe;
     generate
         for (g = 0; g < 8; g = g + 1) begin : outmux
-            wire [NC-1:0] cand = {pins_out_v[24 + g], pins_out_v[16 + g], pins_out_v[8 + g], pins_out_v[g]};
+            wire [NC-1:0] cand = {pins_out_v[16 + g], pins_out_v[8 + g], pins_out_v[g]};
+            // Owners are reset to 0 and assigned only core IDs 0..2.
             assign uo_out[g] = cand[own_pin_r[2*g +: 2]];
         end
         for (g = 0; g < 3; g = g + 1) begin : auxmux
-            wire [NC-1:0] cand = {aux_oe_v[9 + g], aux_oe_v[6 + g], aux_oe_v[3 + g], aux_oe_v[g]};
+            wire [NC-1:0] cand = {aux_oe_v[6 + g], aux_oe_v[3 + g], aux_oe_v[g]};
             assign aux_oe[g] = cand[own_aux_r[2*g +: 2]];
         end
     endgenerate

@@ -28,7 +28,7 @@ at exactly that rate, with no bit time written into the program.
 `OUT OUTI SETP CLRP PUT PUTH`, `IN SAMP SAMPA`, `WAIT WAITR WAITE GETD`, `PULL FREE ODH`, `JMP BRF BRNF DJNZ`,
 `CLAIM CLAIMA MPUT MGET CORE`, `BRZ BRNZ`, `CRCW CRCR CRCB`, `NOP HALT`.
 
-**Four cores.** The chip contains four identical cores sharing the pins, a 4-byte mailbox and the program memory
+**Three cores.** The chip contains three identical cores sharing the pins, a 4-byte mailbox and 384 words of program memory
 (split into one 128-word bank per core). A core starts only if the loaded image reaches its bank, so a program of up
 to 128 words runs on core 0 alone. After reset core 0 owns every pin; a core takes pins with `CLAIM` (output pins) and
 `CLAIMA` (aux pins), and cores pass data with `MPUT` / `MGET`. Several protocols can therefore run at the same time,
@@ -80,7 +80,8 @@ when CS_N goes high. An incomplete last word is discarded; loading again replace
    MISO on `uo_out[0]`. It returns 0xA5 and shows the byte it received on `uo_out` when the transaction ends.
 8. `ws2812.asm` drives one WS2812 LED from `uo_out[0]` at a 50 MHz clock: green 0xA5, red 0x3C, blue 0x81.
 9. `multi_core0.asm` + `multi_core1.asm` run on two cores at once: core 0 sends 'A' on `uo_out[0]` at 16 cycles per bit,
-   core 1 sends 'Z' on `uo_out[1]` at 24 cycles per bit, started by a mailbox message from core 0.
+   core 1 sends 'Z' on `uo_out[1]` at 24 cycles per bit, started by a mailbox message from core 0. A third core can run
+   an independent program from the third 128-word bank.
    Build the image with `python3 tools/pack.py programs/multi_core0.asm programs/multi_core1.asm -o image.hex`.
 10. `ps2_host.asm` is a PS/2 keyboard host: CLK on `ui_in[0]`, DATA on `ui_in[1]`. It shows each received scan code on `uo_out`
     and shows 0xFF (and stops) on a framing or parity error. It only follows the keyboard's clock, so the speed does not matter.

@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 from asm import assemble
-from isa import HALT
+from isa import BANK_WORDS, HALT, NCORES
 from lockstep import random_program, random_stimulus
 from model import Model, System
 from pack import pack
@@ -26,7 +26,7 @@ SRC_DIR = os.environ.get("PEMU_SRC", os.path.join(ROOT, "src"))
 VVP = os.path.join(BUILD, "top.vvp")
 SRCS = [os.path.join(SRC_DIR, f) for f in ("prog_mem.v", "spi_loader.v", "pemu_core.v", "tt_um_pemu.v")] + \
        [os.path.join(ROOT, "tb", "tb_top.v")]
-MEM_WORDS = 128
+MEM_WORDS = BANK_WORDS
 
 
 def build():
@@ -36,14 +36,17 @@ def build():
     subprocess.run(["iverilog", "-Wall", "-Wno-timescale", "-o", VVP] + SRCS, check=True)
 
 
-def rtl_rows(words, stim, cycles, reload=False):
+def rtl_rows(words, stim, cycles, reload=False, expected_nwords=None):
     build()
     with tempfile.TemporaryDirectory() as tmp:
         prog, inp, out = (os.path.join(tmp, n) for n in ("prog.hex", "in.hex", "trace.txt"))
         open(prog, "w").write("\n".join(f"{w:04x}" for w in words) + "\n")
         open(inp, "w").write("\n".join(f"{v:04x}" for v in stim[:cycles]) + "\n")
-        subprocess.run(["vvp", VVP, f"+prog={prog}", f"+words={len(words)}", f"+in={inp}",
-                        f"+out={out}", f"+cycles={cycles}", f"+reload={int(reload)}"],
+        args = ["vvp", VVP, f"+prog={prog}", f"+words={len(words)}", f"+in={inp}",
+                f"+out={out}", f"+cycles={cycles}", f"+reload={int(reload)}"]
+        if expected_nwords is not None:
+            args.append(f"+expect_nwords={expected_nwords}")
+        subprocess.run(args,
                        check=True, capture_output=True)
         return [(int(a, 16), int(b), int(c)) for a, b, c in (l.split() for l in open(out))]
 
@@ -57,9 +60,10 @@ def model_rows(words, stim, cycles):
     return rows
 
 
-def compare(name, words, stim, cycles, reload=False):
+def compare(name, words, stim, cycles, reload=False, expected_nwords=None):
     stim = list(stim) + [0] * max(0, cycles - len(stim))
-    want, got = model_rows(words, stim, cycles), rtl_rows(words, stim, cycles, reload)
+    want = model_rows(words, stim, cycles)
+    got = rtl_rows(words, stim, cycles, reload, expected_nwords)
     assert len(got) == len(want), f"{name}: got {len(got)} cycles, expected {len(want)}"
     for c, (w, g) in enumerate(zip(want, got)):
         if w != g:
@@ -96,19 +100,18 @@ def main(fuzz_count=60, seed=3, multi_count=40):
     race0 = asm("claim 0x01\nldi r0, 0x10\nmput 0, r0\nwait 10\nmget r1, 0\nout r1\nhalt")
     race1 = asm("claim 0x01\nldi r0, 0x21\nmput 0, r0\nouti 0xFF\nwait 30\nhalt")
     compare("claim and mailbox race, 2 cores", pack([race0, race1]), [0] * 200, 200)
-    # all four cores each write their own mailbox slot with their core number, core 0 prints the four slots
-    prints = "\n".join(f"mget r1, {k}\nout r1\nnop" for k in range(4))
+    # all three cores write their own mailbox slot with their core number, core 0 reads each slot
+    prints = "\n".join(f"mget r1, {k}\nout r1\nnop" for k in range(NCORES))
     cores = [asm("core r2\nldi r3, 0x50\nadd r3, r2\nmput 0, r3\nwait 20\n" + prints + "\nhalt")]
-    for k in (1, 2, 3):
+    for k in range(1, NCORES):
         cores.append(asm(f"core r2\nldi r3, 0x50\nadd r3, r2\nmput {k}, r3\nhalt"))
-    compare("four cores, mailbox slots and core numbers", pack(cores), [0] * 200, 200)
+    compare("three cores, mailbox slots and core numbers", pack(cores), [0] * 200, 200)
     # open-drain pins owned and driven by cores other than core 0: the chip's uio_oe must follow the owner
     aux = [asm("wait 40\nhalt"),
            asm("claima 2\npull 1\nwait 30\nfree 1\nwait 5\nhalt"),
-           asm("claima 4\npull 2\nwait 20\nhalt"),
-           asm("claima 1\nodh 0, r0\nwait 10\nhalt")]
-    compare("aux pins owned by cores 1, 2 and 3", pack(aux), [0] * 150, 150)
-    # an image of exactly one bank (64 words) must start core 0 only
+           asm("claima 4\npull 2\nwait 20\nhalt")]
+    compare("aux pins owned by cores 1 and 2", pack(aux), [0] * 150, 150)
+    # an image of exactly one bank must start core 0 only
     exact = prog("uart_tx.asm")
     compare("image of exactly one bank", exact + [HALT << 12] * (MEM_WORDS - len(exact)), [0] * 300, 300)
 
@@ -125,9 +128,14 @@ def main(fuzz_count=60, seed=3, multi_count=40):
 
     # several random programs at once, one per core: the cores interact through pin ownership and the mailbox
     for i in range(multi_count):
-        cores = [random_program(rng) for _ in range(rng.randint(2, 4))]
+        cores = [random_program(rng) for _ in range(rng.randint(2, NCORES))]
         compare(f"multi-core fuzz #{i} ({len(cores)} cores, seed {seed})", pack(cores), random_stimulus(rng, 300), 300)
-    print(f"system level, random multi-core: OK ({multi_count} images of 2 to 4 cores, 300 cycles each)")
+    print(f"system level, random multi-core: OK ({multi_count} images of 2 to {NCORES} cores, 300 cycles each)")
+
+    # The loader accepts exactly the physical 384-word memory and ignores a longer frame.
+    overlong = [HALT << 12] * (NCORES * MEM_WORDS) + [0x50FF, HALT << 12] * 8
+    compare("loader caps a long frame at physical memory depth", overlong, [0] * 10, 10,
+            expected_nwords=NCORES * MEM_WORDS)
 
 
 if __name__ == "__main__":

@@ -81,7 +81,7 @@ LOADER_MUTANTS = [
         "tt_um_pemu.v", "assign uo_out[g] = cand[own_pin_r[2*g +: 2]];", "assign uo_out[g] = cand[0];"),
     ("aux pins always core 0",
         "tt_um_pemu.v", "assign aux_oe[g] = cand[own_aux_r[2*g +: 2]];", "assign aux_oe[g] = cand[0];"),
-    ("core 1 starts on a 64-word image",
+    ("core 1 starts on an incomplete 128-word image",
         "tt_um_pemu.v", "assign active[g] = (nwords > (g << BAW));", "assign active[g] = (nwords >= (g << BAW));"),
     ("mailbox write ignores the slot",
         "tt_um_pemu.v", "mbx_r[8*mbx_idx_v[2*i +: 2] +: 8] <= mbx_data_v[8*i +: 8];", "mbx_r[0 +: 8] <= mbx_data_v[8*i +: 8];"),

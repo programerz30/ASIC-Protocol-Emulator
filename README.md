@@ -5,7 +5,7 @@ Entry for the Jane Street × Tiny Tapeout **Protocol Emulator ASIC** competition
 
 pemu is a small programmable processor whose instructions are all about **reading pins, driving pins and
 timing things to the clock cycle**. The chip contains no protocol: UART, SPI, I2C and the rest are *programs* loaded
-into it after manufacture. The silicon has **four cores** that share the pins and a mailbox (so several protocols can
+into it after manufacture. The silicon has **three cores** that share the pins and a mailbox (so several protocols can
 run at once), an **edge timer** (a program can *measure* an unknown signal and then act at the measured rate), a
 programmable **CRC unit**, **branch on zero**, and **open-drain pins** for shared-wire buses like I2C.
 
@@ -24,7 +24,7 @@ programmable **CRC unit**, **branch on zero**, and **open-drain pins** for share
 | Drive and read pins | 8 inputs (through a 2-flop synchronizer), 8 outputs, single-bit `SETP`/`CLRP`/`PUT`/`PUTH`, whole-bus `OUT`/`OUTI`, flag sampling with `SAMP`. |
 | Measure | `WAITE pin, rise\|fall\|any` waits for an edge and captures the cycles since the previous edge in a 16-bit register (saturating). `WAITR` can then wait for that *measured* time. |
 | Shared-wire buses | Three open-drain pins (`PULL`, `FREE`, `ODH`, read back with `SAMPA`): the chip only pulls a line low or releases it. |
-| Run protocols side by side | Four cores, one 128-word program bank each. Pins have an owner (`CLAIM`), cores talk through a 4-byte mailbox (`MPUT`/`MGET`). |
+| Run protocols side by side | Three cores, one 128-word program bank each (384 words total). Pins have an owner (`CLAIM`), cores talk through a 4-byte mailbox (`MPUT`/`MGET`). |
 | Data-dependent protocols | `BRZ`/`BRNZ` branch on any register; a programmable 32-bit CRC unit (`CRCW`/`CRCB`/`CRCR`) handles Ethernet CRC-32, USB CRC-5 and CRC-16. |
 | Reprogrammable | The program is loaded over a 3-pin SPI-style interface after reset; loading again replaces it. |
 
@@ -52,10 +52,10 @@ Verilog must agree on the *complete architectural state after every clock cycle*
    open-drain output enables and the strobes to the shared resources, every cycle. Directed runs cover every example
    program (SPI and I2C with behavioural peripherals, in a closed loop) and the CRC unit with three polynomials; on
    top of that, 300 random constrained programs of 400 cycles each that use every instruction.
-2. **System-level check** (`tools/test_top.py`): the same comparison through the real four-core top level, with the
+2. **System-level check** (`tools/test_top.py`): the same comparison through the real three-core top level, with the
    program loaded over the SPI loader pins: reloading a running chip, a frame ending in a stray partial word, two
-   cores claiming the same pin and writing the same mailbox slot in the same cycle, all four cores using their own
-   core number and mailbox slot, an image of exactly one bank, and 40 random images in which 2 to 4 cores run random
+   cores claiming the same pin and writing the same mailbox slot in the same cycle, all three cores using their own
+   core number and mailbox slot, an image of exactly one bank, an overlong loader frame, and 40 random images in which 2 to 3 cores run random
    programs that interact through pin ownership and the mailbox.
 3. **cocotb tests** (`test/`, run by the Tiny Tapeout CI): ten tests on the real pins: UART TX/RX, autobaud,
    SPI master and slave, I2C (with external pull-ups and a slave modelled around `uio_oe`), WS2812, PS/2, two cores at
@@ -127,21 +127,20 @@ roughly 40 to 45% utilisation; the flow's 43.3% and 26,156 cells agree with that
 delay cells (about one per flip-flop, the same ratio as in the single-core run), most likely to fix hold timing; we
 have not examined this.
 
-**Current source: 128-word banks, 32-bit CRC unit, PC-relative branch-on-zero.** This revision has **not** been through the
-flow yet; the results above are for the previous one. Its synthesis estimate with generic cells is about 23,600 cells and
-9,200 flip-flops (against 14,400 and 4,900 for the revision above); scaling by the ratio the flow showed last time
-(26,156 real cells for 14,400 estimated) predicts roughly 43,000 cells and about 70% utilisation. That is a prediction, not a
-result; this section is updated with the flow's numbers once it has run.
+**Current source: three 128-word banks (384 words total), 32-bit CRC unit, PC-relative branch-on-zero.** The
+four-core, 128-word version passed synthesis and placement through CTS, but its post-CTS hold repair inserted 8,909
+buffers and raised utilization above 100%, so detailed placement failed. The three-core source has not yet been
+through the layout flow; its GDS result and utilization remain unmeasured.
 
 The brief says winners take a full 8x4 slot and favours designs that make the most of it. The single-core design used
-about a tenth and the four-core design with 64-word banks about 43%. Bigger banks are the way the rest of the area is used:
+about a tenth and the historical four-core design with 64-word banks about 43%. Larger banks make longer protocol programs possible:
 program memory is what limits which protocols fit (the I2C master already takes 46 words), so more of it is what makes
 the larger programs from the brief possible, rather than adding circuits for any one protocol.
 
 ## Limitations
 
 * No silicon testing: everything so far is simulation, gate-level simulation and the Tiny Tapeout layout checks.
-* 128 words of program memory per core (512 in all), 8-bit data, 4 registers per core. No FIFOs: data buffering is in registers.
+* 128 words of program memory per core (384 in all), 8-bit data, 4 registers per core. No FIFOs: data buffering is in registers.
 * The edge timer watches the 8 dedicated inputs, not the open-drain pins. Cores see the same inputs and share pins by ownership, so two cores cannot drive one pin at once.
 * The low-speed USB, 10 Mbit Ethernet, CAN, SWD and JTAG protocols from the brief are not implemented; see `docs/roadmap.md` for what exists and what is missing.
 * I2C is a single-master write demo (no multi-master arbitration, no read transaction yet); SPI is mode 0 only.
@@ -162,7 +161,7 @@ cd test && make                   # the cocotb tests used by CI
 ## Repository layout
 
 ```
-src/        the chip: pemu_core.v (one core), prog_mem.v (banked memory), spi_loader.v, tt_um_pemu.v (top: four cores, pin ownership, mailbox)
+src/        the chip: pemu_core.v (one core), prog_mem.v (banked memory), spi_loader.v, tt_um_pemu.v (top: three cores, pin ownership, mailbox)
 formal/     prove_core.ys: unbounded proofs of the core's timing and safety properties
 tools/      isa.py (encodings), asm.py (assembler), pack.py (multi-core images), model.py (golden model), timing.py (static timing checker), slaves.py (peripheral models), tests
 programs/   example programs
@@ -173,20 +172,9 @@ docs/       info.md (datasheet), isa.md (instruction set)
 
 ## How this was made
 
-**[AUTHOR: please review and edit this section so it is accurate and in your own words.]**
-
-This project was developed with a substantial amount of help from an AI assistant (Claude, from Anthropic),
-working through chat. Roughly:
-
-* **The AI wrote** most of the code and text in this repository: the Verilog, the assembler, the golden
-  model, the peripheral models, the tests and the bug-injection script, the example programs and the first drafts
-  of the documentation. It also ran the simulations, linting and synthesis estimates while developing, and fixed the
-  failures they showed.
-* **The author** [describe your part, for example: decided to enter solo, chose the direction (programmable
-  pin-timing CPU with an edge timer), asked for SPI and I2C to be added, created the repository, ran the Tiny Tapeout
-  build, reported what the CI showed, and reviewed the result].
-* The design was checked by the methods in the Verification section, not by trusting either party; the cocotb
-  tests and the layout checks were run by the Tiny Tapeout CI, outside the AI's environment.
+This project was developed with substantial assistance from an AI coding assistant. The author directed the design,
+ran the Tiny Tapeout builds, and reviewed their results. Simulations, formal checks, cocotb tests, and layout checks
+provide evidence for the implementation; they do not replace silicon testing.
 
 The ideas behind the design (a programmable pin-and-timing core in the family of the RP2040 PIO and TI PRU units)
 are not new. Other entrants have published related designs, and this one makes no claim to be the only possible

@@ -2,7 +2,7 @@
 
     python3 tools/pack.py core0.asm core1.asm -o image.hex
 
-Each core's program is padded with HALT to a whole bank (64 words), so a core that runs off
+Each core's program is padded with HALT to a whole bank (128 words), so a core that runs off
 the end of its program stops instead of executing leftovers. Cores whose bank is not reached
 by the image do not run at all, so a single-core image is just the one program.
 """

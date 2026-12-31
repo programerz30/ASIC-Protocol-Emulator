@@ -13,7 +13,7 @@ A tiny cycle-exact CPU whose instructions are about pins and time. The protocol
 | OUT | 8 bit | drives `uo_out[7:0]` |
 | Input | 8 bit | `ui_in[7:0]`, through a 2-flop synchronizer |
 | D | 16 bit | last captured interval (edge timer), saturates at 0xFFFF |
-| Program memory | 4 banks x 128 x 16 bit | one bank per core; 512 words in all |
+| Program memory | 3 banks x 128 x 16 bit | one bank per core; 384 words in all |
 
 ## Timing rules (the whole point of the design)
 
@@ -57,7 +57,7 @@ So the time between two events is the number of instructions between them plus t
 | E | `CLAIMA imm3` | | ... and the aux pins set in the mask (func 7; mask in bits 6:4) |
 | E | `MPUT slot, rs` | slot = 0..3 | mailbox slot = rs (func 8; slot bits 9:8, rs bits 5:4) |
 | E | `MGET rd, slot` | slot = 0..3 | rd = mailbox slot (func 9) |
-| E | `CORE rd` | | rd = this core's number 0..3 (func 10) |
+| E | `CORE rd` | | rd = this core's number 0..2 (func 10) |
 | E | `BRZ rs, label` | -32 .. +31 | branch if rs = 0; the offset is relative to the next instruction (func 11; rs bits 11:10, signed offset bits 9:4) |
 | E | `BRNZ rs, label` | -32 .. +31 | branch if rs != 0, same relative reach (func 12) |
 | E | `CRCW part, rs` | part = clo, chi, c2, c3 (CRC register bytes 0..3), plo, phi, p2, p3 (polynomial bytes 0..3) | write one byte of the 32-bit CRC register or polynomial (func 13; part in bits 10:8) |
@@ -73,7 +73,7 @@ ALU functions: `MOV`(0) `ADD`(1) `SUB`(2) `AND`(3) `OR`(4) `XOR`(5), all `rd, rs
 
 ## Several cores (the PIO-style answer)
 
-The chip has **four identical cores**. Program memory is split into banks of 128 words and core *i* runs from bank
+The chip has **three identical cores**. Program memory is split into three banks of 128 words (384 words total) and core *i* runs from bank
 *i*. A core only exists if the loaded image reaches its bank, so a program of up to 128 words runs on core 0 alone,
 exactly as before. `python3 tools/pack.py core0.asm core1.asm -o image.hex` builds an image (each program is padded
 with HALT to a whole bank).
@@ -158,7 +158,7 @@ Everything else stays cycle-exact.
 Loading: hold CS_N low, clock in 16-bit words MSB first (SPI mode 0, word 0 first), raise CS_N.
 SCK must be at most clk/4. The core is held in reset while CS_N is low and starts at address 0
 when it goes high. Loading again replaces the program. An incomplete last word is discarded.
-Program memory is 128 words per core (512 in all). The chip forgets its program whenever the design is deselected, so
+Program memory is 128 words per core (384 in all). The loader ignores words beyond this physical memory depth. The chip forgets its program whenever the design is deselected, so
 the host reloads it each time.
 
 ## Repository layout

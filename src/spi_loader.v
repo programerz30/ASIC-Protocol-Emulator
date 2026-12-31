@@ -9,7 +9,8 @@
 //   * sck, mosi and cs_n are asynchronous: they go through 2-flop synchronizers,
 //     so sck must be at most clk/4.
 module spi_loader #(
-    parameter AW = 8
+    parameter AW = 8,
+    parameter MAX_WORDS = (1 << AW)
 ) (
     input  wire          clk,
     input  wire          rst,        // synchronous, active high
@@ -49,7 +50,7 @@ module spi_loader #(
             if (we) begin
                 waddr <= waddr + 1'b1;
                 any   <= 1'b1;
-                if (wcount != (1 << AW)) wcount <= wcount + 1'b1;
+                if (wcount < MAX_WORDS) wcount <= wcount + 1'b1;
             end
 
             if (!active) begin                   // between frames
@@ -64,8 +65,10 @@ module spi_loader #(
             end else if (sck_rise) begin
                 shift <= {shift[13:0], mosi_q2};
                 if (bitcnt == 4'd15) begin
-                    we     <= 1'b1;
-                    wdata  <= {shift, mosi_q2};
+                    if (wcount < MAX_WORDS) begin
+                        we     <= 1'b1;
+                        wdata  <= {shift, mosi_q2};
+                    end
                     bitcnt <= 4'd0;
                 end else begin
                     bitcnt <= bitcnt + 4'd1;
