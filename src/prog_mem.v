@@ -14,15 +14,17 @@ module prog_mem #(
     input  wire [BAW*NC-1:0] raddr,     // one bank-relative address per core
     output wire [16*NC-1:0]  rdata      // one instruction per core
 );
-    reg [15:0] mem [0:(1<<AW)-1];
-    always @(posedge clk)
-        if (we) mem[waddr] <= wdata;
-
     genvar g;
     generate
         for (g = 0; g < NC; g = g + 1) begin : ports
             wire [BAW-1:0] a = raddr[BAW*g +: BAW];
-            assign rdata[16*g +: 16] = mem[(g << BAW) + a];
+            wire bank_we = we && (waddr[AW-1:BAW] == g);
+            reg [15:0] mem [0:(1<<BAW)-1];
+
+            always @(posedge clk)
+                if (bank_we) mem[waddr[BAW-1:0]] <= wdata;
+
+            assign rdata[16*g +: 16] = mem[a];
         end
     endgenerate
 endmodule
