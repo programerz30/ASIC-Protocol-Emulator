@@ -1,4 +1,4 @@
-# pemu: a pin-and-timing protocol emulator (ISA v0.6, draft)
+# pemu: a pin-and-timing protocol emulator (ISA v0.7, draft)
 
 A tiny cycle-exact CPU whose instructions are about pins and time. The protocol
 (UART, SPI, I2C...) lives in the program, not in the silicon.
@@ -9,11 +9,11 @@ A tiny cycle-exact CPU whose instructions are about pins and time. The protocol
 |---|---|---|
 | R0-R3 | 4 x 8 bit | general registers |
 | F | 1 bit | flag, set only by `SAMP`, used by `BRF`/`BRNF`/`SHRF` |
-| PC | 8 bit field (memory depth is a parameter, 64 words for now) | |
+| PC | 7 bits per core in the full system (128-word banks); the core takes the width as a parameter | |
 | OUT | 8 bit | drives `uo_out[7:0]` |
 | Input | 8 bit | `ui_in[7:0]`, through a 2-flop synchronizer |
 | D | 16 bit | last captured interval (edge timer), saturates at 0xFFFF |
-| Program memory | N x 16 bit | N = 64 for now; size after a trial run through the flow |
+| Program memory | 4 banks x 128 x 16 bit | one bank per core; 512 words in all |
 
 ## Timing rules (the whole point of the design)
 
@@ -58,10 +58,10 @@ So the time between two events is the number of instructions between them plus t
 | E | `MPUT slot, rs` | slot = 0..3 | mailbox slot = rs (func 8; slot bits 9:8, rs bits 5:4) |
 | E | `MGET rd, slot` | slot = 0..3 | rd = mailbox slot (func 9) |
 | E | `CORE rd` | | rd = this core's number 0..3 (func 10) |
-| E | `BRZ rs, addr` | addr = 0..63 | branch if rs = 0 (func 11; rs bits 11:10, addr bits 9:4) |
-| E | `BRNZ rs, addr` | addr = 0..63 | branch if rs != 0 (func 12) |
-| E | `CRCW part, rs` | part = clo, chi, plo, phi | write one byte of the CRC register or of the polynomial (func 13) |
-| E | `CRCR rd, lo\|hi` | | rd = one byte of the CRC register (func 14) |
+| E | `BRZ rs, label` | -32 .. +31 | branch if rs = 0; the offset is relative to the next instruction (func 11; rs bits 11:10, signed offset bits 9:4) |
+| E | `BRNZ rs, label` | -32 .. +31 | branch if rs != 0, same relative reach (func 12) |
+| E | `CRCW part, rs` | part = clo, chi, c2, c3 (CRC register bytes 0..3), plo, phi, p2, p3 (polynomial bytes 0..3) | write one byte of the 32-bit CRC register or polynomial (func 13; part in bits 10:8) |
+| E | `CRCR rd, lo\|hi\|b2\|b3` | | rd = one byte of the CRC register (func 14) |
 | E | `CRCB rs` | | shift bit 0 of rs into the CRC (func 15) |
 | F | `HALT` | | stop. Opcode F is the *only* encoding the hardware decodes as HALT regardless of bits 11:0, so those bits are
 |   |   |   | reserved: a future revision may use F with non-zero bits 11:8 as a second extension page. Programs must not rely on them. |
@@ -73,8 +73,8 @@ ALU functions: `MOV`(0) `ADD`(1) `SUB`(2) `AND`(3) `OR`(4) `XOR`(5), all `rd, rs
 
 ## Several cores (the PIO-style answer)
 
-The chip has **four identical cores**. Program memory is split into banks of 64 words and core *i* runs from bank
-*i*. A core only exists if the loaded image reaches its bank, so a program of up to 64 words runs on core 0 alone,
+The chip has **four identical cores**. Program memory is split into banks of 128 words and core *i* runs from bank
+*i*. A core only exists if the loaded image reaches its bank, so a program of up to 128 words runs on core 0 alone,
 exactly as before. `python3 tools/pack.py core0.asm core1.asm -o image.hex` builds an image (each program is padded
 with HALT to a whole bank).
 
@@ -91,11 +91,14 @@ Cores share three things, with simple rules:
 ## Branch on zero and the CRC unit (for data-dependent protocols)
 
 The first instruction sets could only branch on a sampled input or a counter. `BRZ` / `BRNZ` branch on any register, which
-makes bit stuffing, packet parsing and checksum tests possible. The **CRC unit** is a 16-bit register with a
-programmable polynomial (reflected, LSB first): `CRCW` loads the start value and the polynomial a byte at a time, `CRCB r`
+makes bit stuffing, packet parsing and checksum tests possible. Their reach is a signed 6-bit offset (-32 .. +31 words
+from the next instruction), so they suit loops and short skips; `JMP` and `DJNZ` still carry a full address. The **CRC unit** is a
+32-bit register with a programmable 32-bit polynomial (reflected, LSB first): `CRCW` loads the start value and the polynomial a byte at a time, `CRCB r`
 shifts one data bit through it (feedback = crc[0] xor bit; crc = crc >> 1, xor poly when the feedback is 1) and `CRCR`
-reads the result. It covers USB's CRC-5 (poly 0x14, start 0x1F) and CRC-16 (poly 0xA001, start 0xFFFF), the CRC-16
-family generally, and shorter CRCs. The model is checked against the published CRC-16/USB check value 0xB4C8.
+reads the result a byte at a time. It covers Ethernet's CRC-32 (poly 0xEDB88320, start 0xFFFFFFFF, final XOR 0xFFFFFFFF), USB's CRC-5
+(poly 0x14, start 0x1F) and CRC-16 (poly 0xA001, start 0xFFFF), and other CRCs up to 32 bits; leave the upper bytes zero for a
+shorter CRC. The model is checked against Python's `zlib.crc32` (the CRC-32 check value of "123456789" is 0xCBF43926)
+and the published CRC-16/USB check value 0xB4C8.
 
 ## Extending the architecture
 
@@ -155,7 +158,7 @@ Everything else stays cycle-exact.
 Loading: hold CS_N low, clock in 16-bit words MSB first (SPI mode 0, word 0 first), raise CS_N.
 SCK must be at most clk/4. The core is held in reset while CS_N is low and starts at address 0
 when it goes high. Loading again replaces the program. An incomplete last word is discarded.
-Program memory is 64 words. The chip forgets its program whenever the design is deselected, so
+Program memory is 128 words per core (512 in all). The chip forgets its program whenever the design is deselected, so
 the host reloads it each time.
 
 ## Repository layout
@@ -172,7 +175,7 @@ the host reloads it each time.
 - `formal/prove_core.ys`, `tools/run_formal.py` : unbounded formal proofs of the core's timing and safety rules (`--selftest` checks they reject injected bugs)
 - `tools/pack.py` : packs one program per core into a single loader image
 - `tools/timing.py` : static cycle-budget checker; programs carry `;@` timing claims that it proves for all inputs
-- `tools/mutation_check.py` : injects 46 bugs (32 core, 14 system level) to prove the checkers catch them
+- `tools/mutation_check.py` : injects 52 bugs (36 core, 16 system level) to prove the checkers catch them
 
 Run everything from the repository root: `python3 tools/test_pemu.py`, `python3 tools/lockstep.py`,
 `python3 tools/test_top.py`, `python3 tools/mutation_check.py` (needs `iverilog`).

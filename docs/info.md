@@ -13,7 +13,7 @@ program you load, not in the silicon.
 which take exactly *k* cycles. There are no pipelines, caches or interrupts, so the time between two pin
 changes is just the number of instructions between them plus the `WAIT` counts.
 
-**Architecture.** 16-bit instructions, four 8-bit registers (R0-R3), a 1-bit flag, 64 words of program
+**Architecture.** 16-bit instructions, four 8-bit registers (R0-R3), a 1-bit flag, 128 words of program
 memory, an 8-bit output register driving `uo_out`, and the 8 inputs `ui_in` read through a 2-flop
 synchronizer (a value applied in cycle *c* is first visible to an instruction in cycle *c+2*).
 
@@ -29,14 +29,15 @@ at exactly that rate, with no bit time written into the program.
 `CLAIM CLAIMA MPUT MGET CORE`, `BRZ BRNZ`, `CRCW CRCR CRCB`, `NOP HALT`.
 
 **Four cores.** The chip contains four identical cores sharing the pins, a 4-byte mailbox and the program memory
-(split into one 64-word bank per core). A core starts only if the loaded image reaches its bank, so a program of up
-to 64 words runs on core 0 alone. After reset core 0 owns every pin; a core takes pins with `CLAIM` (output pins) and
+(split into one 128-word bank per core). A core starts only if the loaded image reaches its bank, so a program of up
+to 128 words runs on core 0 alone. After reset core 0 owns every pin; a core takes pins with `CLAIM` (output pins) and
 `CLAIMA` (aux pins), and cores pass data with `MPUT` / `MGET`. Several protocols can therefore run at the same time,
 for example a UART at one speed on pin 0 and another at a different speed on pin 1. `tools/pack.py` builds a loader
 image from one program per core. Claims and mailbox writes take effect one cycle after the instruction.
 
 **Branch on zero and a CRC unit.** `BRZ` / `BRNZ` branch on any register, and a programmable CRC unit (`CRCW`, `CRCB`,
-`CRCR`: reflected, LSB first, 16-bit register and polynomial) covers USB's CRC-5 and CRC-16 and other short CRCs.
+`CRCR`: reflected, LSB first, 32-bit register and polynomial) covers Ethernet's CRC-32, USB's CRC-5 and CRC-16 and other CRCs.
+`BRZ` / `BRNZ` reach -32 .. +31 words from the next instruction.
 
 **Open-drain pins.** Three bidirectional pins (`uio[3]`, `uio[6]`, `uio[7]`) can be pulled low or released
 by the program (`PULL`, `FREE`, `ODH`) and read back (`SAMPA`), which is what shared-wire protocols such as I2C
@@ -88,7 +89,7 @@ Verification: `tools/lockstep.py` runs programs on the Verilog and on a cycle-ac
 the full state every cycle (including 300 random programs); `tools/test_top.py` does the same through the real
 top level with SPI loading; `tools/timing.py` proves the exact timing of the transmitter-type programs for all inputs;
 `tools/run_formal.py` proves the core's timing and safety rules for all inputs (24 assertions);
-`tools/mutation_check.py` injects 46 bugs to show the checkers catch them.
+`tools/mutation_check.py` injects 52 bugs to show the checkers catch them.
 
 ## External hardware
 
