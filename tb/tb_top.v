@@ -18,7 +18,7 @@ module tb_top;
 
     always #5 clk = ~clk;
 
-    reg [15:0] mem  [0:255];
+    reg [15:0] mem  [0:1023];
     reg [15:0] stim [0:131071];
     reg [8*256-1:0] progfile, infile, outfile;
     integer cycles, words, reload, n, fd;
@@ -53,7 +53,7 @@ module tb_top;
     endtask
 
     initial begin
-        for (n = 0; n < 256;    n = n + 1) mem[n]  = 16'h0000;
+        for (n = 0; n < 1024;   n = n + 1) mem[n]  = 16'h0000;
         for (n = 0; n < 131072; n = n + 1) stim[n] = 16'h0000;
         if (!$value$plusargs("prog=%s", progfile))  begin $display("missing +prog"); $finish; end
         if (!$value$plusargs("out=%s", outfile))    begin $display("missing +out");  $finish; end
