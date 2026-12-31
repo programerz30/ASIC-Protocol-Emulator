@@ -1,4 +1,4 @@
-"""pemu ISA v0.6 (draft) - single source of truth.
+"""pemu ISA v0.7 (draft) - single source of truth.
 
 Both the assembler (asm.py) and the golden reference model (model.py) import
 this file, so the two can never disagree about encodings.
@@ -43,13 +43,15 @@ EXT_FUNCS = {
     "CORE": 10,  # register = this core's number
     "BRZ": 11,   # branch if register == 0   (6-bit target)
     "BRNZ": 12,  # branch if register != 0   (6-bit target)
-    "CRCW": 13,  # write a byte of the CRC register or of the polynomial
+    "CRCW": 13,  # write a byte of the 32-bit CRC register or of the 32-bit polynomial
     "CRCR": 14,  # read a byte of the CRC register
     "CRCB": 15,  # shift one data bit (register bit 0) into the CRC
 }
-CRC_SEL = {"CLO": 0, "CHI": 1, "PLO": 2, "PHI": 3}   # CRCW selectors
+# CRCW selectors: bytes 0..3 of the CRC register, then bytes 0..3 of the polynomial (CLO/CHI/PLO/PHI as in the 16-bit days)
+CRC_SEL = {"CLO": 0, "CHI": 1, "C2": 2, "C3": 3, "PLO": 4, "PHI": 5, "P2": 6, "P3": 7}
+CRC_BYTES = {"LO": 0, "HI": 1, "B2": 2, "B3": 3}      # CRCR selectors: which byte of the CRC register
 NCORES = 4          # cores in the full system
-BANK_WORDS = 64     # program words per core
+BANK_WORDS = 128    # program words per core
 AUX_PINS = 3        # aux pins 0..2 = uio[3], uio[6], uio[7]
 EDGE_MODES = {"RISE": 0, "FALL": 1, "ANY": 2}
 BYTE_SEL = {"LO": 0, "HI": 1}

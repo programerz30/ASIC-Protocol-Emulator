@@ -26,7 +26,7 @@ SRC_DIR = os.environ.get("PEMU_SRC", os.path.join(ROOT, "src"))
 VVP = os.path.join(BUILD, "top.vvp")
 SRCS = [os.path.join(SRC_DIR, f) for f in ("prog_mem.v", "spi_loader.v", "pemu_core.v", "tt_um_pemu.v")] + \
        [os.path.join(ROOT, "tb", "tb_top.v")]
-MEM_WORDS = 64
+MEM_WORDS = 128
 
 
 def build():
@@ -102,9 +102,15 @@ def main(fuzz_count=60, seed=3, multi_count=40):
     for k in (1, 2, 3):
         cores.append(asm(f"core r2\nldi r3, 0x50\nadd r3, r2\nmput {k}, r3\nhalt"))
     compare("four cores, mailbox slots and core numbers", pack(cores), [0] * 200, 200)
+    # open-drain pins owned and driven by cores other than core 0: the chip's uio_oe must follow the owner
+    aux = [asm("wait 40\nhalt"),
+           asm("claima 2\npull 1\nwait 30\nfree 1\nwait 5\nhalt"),
+           asm("claima 4\npull 2\nwait 20\nhalt"),
+           asm("claima 1\nodh 0, r0\nwait 10\nhalt")]
+    compare("aux pins owned by cores 1, 2 and 3", pack(aux), [0] * 150, 150)
     # an image of exactly one bank (64 words) must start core 0 only
     exact = prog("uart_tx.asm")
-    compare("image of exactly 64 words", exact + [HALT << 12] * (64 - len(exact)), [0] * 300, 300)
+    compare("image of exactly one bank", exact + [HALT << 12] * (MEM_WORDS - len(exact)), [0] * 300, 300)
 
     two = pack([prog("multi_core0.asm"), prog("multi_core1.asm")])
     compare("two cores via SPI load", two, [0] * 800, 800)

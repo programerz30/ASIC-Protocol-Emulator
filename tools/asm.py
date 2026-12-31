@@ -59,7 +59,7 @@ def keyword(tok, table, what, ln):
     return table[t]
 
 
-def encode(mn, ops, sym, ln):
+def encode(mn, ops, sym, ln, addr=0):
     def need(n):
         if len(ops) != n:
             raise AsmError(f"line {ln}: {mn} takes {n} operand(s), got {len(ops)}")
@@ -153,15 +153,18 @@ def encode(mn, ops, sym, ln):
     if mn == "CORE":   # CORE rd : rd = this core's number
         need(1)
         return (EXT << 12) | (reg(ops[0], ln) << 10) | EXT_FUNCS["CORE"]
-    if mn in ("BRZ", "BRNZ"):   # BRZ rs, label : branch if rs == 0 (target must be below 64)
+    if mn in ("BRZ", "BRNZ"):   # BRZ rs, label : branch if rs == 0; PC-relative, -32 .. +31 words from the next instruction
         need(2)
-        return (EXT << 12) | (reg(ops[0], ln) << 10) | (val(1, 0, 63, "address") << 4) | EXT_FUNCS[mn]
-    if mn == "CRCW":   # CRCW clo|chi|plo|phi, rs : write a byte of the CRC register / polynomial
+        off = evaluate(ops[1], sym, ln) - (addr + 1)
+        if not -32 <= off <= 31:
+            raise AsmError(f"line {ln}: {mn} target is {off} words away; the reach is -32 .. +31")
+        return (EXT << 12) | (reg(ops[0], ln) << 10) | ((off & 0x3F) << 4) | EXT_FUNCS[mn]
+    if mn == "CRCW":   # CRCW clo|chi|c2|c3|plo|phi|p2|p3, rs : write a byte of the CRC register / polynomial
         need(2)
         return (EXT << 12) | (keyword(ops[0], CRC_SEL, "CRC part", ln) << 8) | (reg(ops[1], ln) << 4) | EXT_FUNCS["CRCW"]
-    if mn == "CRCR":   # CRCR rd, lo|hi : rd = a byte of the CRC register
+    if mn == "CRCR":   # CRCR rd, lo|hi|b2|b3 : rd = a byte of the CRC register
         need(2)
-        return (EXT << 12) | (reg(ops[0], ln) << 10) | (keyword(ops[1], BYTE_SEL, "byte", ln) << 8) | EXT_FUNCS["CRCR"]
+        return (EXT << 12) | (reg(ops[0], ln) << 10) | (keyword(ops[1], CRC_BYTES, "byte", ln) << 8) | EXT_FUNCS["CRCR"]
     if mn == "CRCB":   # CRCB rs : shift bit 0 of rs into the CRC
         need(1)
         return (EXT << 12) | (reg(ops[0], ln) << 4) | EXT_FUNCS["CRCB"]
@@ -205,7 +208,7 @@ def assemble_full(text):
         addr += 1
     words, listing = [], []
     for ln, mn, ops, a, src in items:
-        w = encode(mn, ops, sym, ln)
+        w = encode(mn, ops, sym, ln, a)
         words.append(w)
         listing.append((a, w, src))
     return words, listing, sym

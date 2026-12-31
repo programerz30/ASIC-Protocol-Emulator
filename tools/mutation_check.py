@@ -45,16 +45,21 @@ CORE_MUTANTS = [
     ("FREE does nothing",          CORE, "EXT_FREE:  aux_oe <= aux_oe & ~aux_mask;", "EXT_FREE:  aux_oe <= aux_oe;"),
     ("SAMPA reads the wrong bank",  CORE, "f <= imem_data[7] ? aux_bit : seen[pin_n];", "f <= seen[pin_n];"),
     ("aux input has 1 sync stage",  CORE, "aux1      <= aux0;", "aux1      <= aux_in;"),
-    ("BRZ branches when nonzero",  CORE, "EXT_BRZ:   if (a == 8'd0) pc <= br_target[AW-1:0];", "EXT_BRZ:   if (a != 8'd0) pc <= br_target[AW-1:0];"),
-    ("BRNZ branches when zero",    CORE, "EXT_BRNZ:  if (a != 8'd0) pc <= br_target[AW-1:0];", "EXT_BRNZ:  if (a == 8'd0) pc <= br_target[AW-1:0];"),
+    ("BRZ branches when nonzero",  CORE, "EXT_BRZ:   if (a == 8'd0) pc <= pc + 1'b1 + br_off[AW-1:0];", "EXT_BRZ:   if (a != 8'd0) pc <= pc + 1'b1 + br_off[AW-1:0];"),
+    ("BRNZ branches when zero",    CORE, "EXT_BRNZ:  if (a != 8'd0) pc <= pc + 1'b1 + br_off[AW-1:0];", "EXT_BRNZ:  if (a == 8'd0) pc <= pc + 1'b1 + br_off[AW-1:0];"),
     ("CRC ignores the data bit",   CORE, "wire       crc_fb   = crc[0] ^ reg54[0];", "wire       crc_fb   = crc[0];"),
-    ("CRC polynomial inverted",    CORE, "(crc_fb ? poly : 16'd0)", "(crc_fb ? 16'd0 : poly)"),
-    ("CRCW high poly byte wrong",  CORE, "default: poly[15:8] <= reg54;", "default: poly[7:0]  <= reg54;"),
-    ("CRCR hi/lo swapped",         CORE, "regs[rd] <= imem_data[8] ? crc[15:8] : crc[7:0];", "regs[rd] <= imem_data[8] ? crc[7:0] : crc[15:8];"),
+    ("CRC polynomial inverted",    CORE, "(crc_fb ? poly : 32'd0)", "(crc_fb ? 32'd0 : poly)"),
+    ("CRCW high poly byte wrong",  CORE, "default: poly[31:24] <= reg54;", "default: poly[7:0]   <= reg54;"),
+    ("CRCR hi/lo swapped",         CORE, "2'd1:    crc_byte = crc[15:8];", "2'd1:    crc_byte = crc[7:0];"),
     ("MGET slot 1 reads slot 0",   CORE, "2'd1:    mbx_sel = mbx_rdata[15:8];", "2'd1:    mbx_sel = mbx_rdata[7:0];"),
     ("CORE returns 0",             CORE, "EXT_CORE:  regs[rd] <= core_num;", "EXT_CORE:  regs[rd] <= 8'd0;"),
     ("MPUT always uses slot 0",    CORE, "mbx_idx <= imem_data[9:8];", "mbx_idx <= 2'd0;"),
     ("CLAIM mask mis-decoded",     CORE, "claim_pins <= imem_data[11:4];", "claim_pins <= imem_data[10:3];"),
+    ("branch offset not sign-extended", CORE, "wire [7:0] br_off = {{2{imem_data[9]}}, imem_data[9:4]};", "wire [7:0] br_off = {2'b00, imem_data[9:4]};"),
+    ("CRC top byte written to byte 2", CORE, "3'd3:    crc[31:24]  <= reg54;", "3'd3:    crc[23:16]  <= reg54;"),
+    ("CRC upper half never shifted", CORE, "wire [31:0] crc_next = {1'b0, crc[31:1]} ^", "wire [31:0] crc_next = {17'd0, crc[15:1]} ^"),
+    ("CRCR byte 2 reads byte 3",    CORE, "2'd2:    crc_byte = crc[23:16];", "2'd2:    crc_byte = crc[31:24];"),
+    ("poly byte 2 goes to byte 1",  CORE, "3'd6:    poly[23:16] <= reg54;", "3'd6:    poly[15:8]  <= reg54;"),
     ("ADDI adds a register",        CORE, "OP_ADDI: regs[rd] <= a + imm;", "OP_ADDI: regs[rd] <= a + b;"),
 ]
 
@@ -82,6 +87,8 @@ LOADER_MUTANTS = [
         "tt_um_pemu.v", "mbx_r[8*mbx_idx_v[2*i +: 2] +: 8] <= mbx_data_v[8*i +: 8];", "mbx_r[0 +: 8] <= mbx_data_v[8*i +: 8];"),
     ("halted status ignores idle cores",
         "tt_um_pemu.v", "wire all_halted = &(halted_v | ~active);", "wire all_halted = &halted_v;"),
+    ("core banks overlap",
+        "prog_mem.v", "assign rdata[16*g +: 16] = mem[(g << BAW) + a];", "assign rdata[16*g +: 16] = mem[(g << (BAW-1)) + a];"),
 ]
 
 

@@ -4,7 +4,9 @@ import os
 from asm import assemble
 from model import Model, System
 from pack import pack
-from testutil import crc16_reference, crc_program
+import zlib
+
+from testutil import crc16_reference, crc_program, crc32_program
 from slaves import I2cSlave, SpiMaster, SpiSlave, ps2_stimulus
 from timing import check_text, check_file
 
@@ -302,6 +304,30 @@ def test_crc_unit():
     # another polynomial and start value: USB's 5-bit CRC (reflected 0x14, init 0x1F)
     m, _ = run(crc_program(b"\x5a\xc3", poly=0x14, init=0x1F), max_cycles=2000)
     assert (m.regs[3] << 8 | m.regs[2]) == crc16_reference(b"\x5a\xc3", poly=0x14, init=0x1F)
+
+
+def test_crc32_unit_matches_zlib():
+    """The 32-bit CRC unit computes the Ethernet CRC-32; zlib is the independent reference."""
+    assert zlib.crc32(b"123456789") == 0xCBF43926                    # the published check value
+    for data in (b"123456789", b"", b"pemu", bytes(range(20))):
+        m = Model(assemble(crc32_program(data))[0], mem_words=256)
+        m.run(20000)
+        raw = m.regs[0] | m.regs[1] << 8 | m.regs[2] << 16 | m.regs[3] << 24
+        assert raw ^ 0xFFFFFFFF == zlib.crc32(data), data
+
+
+def test_relative_branch_reach_and_direction():
+    # backward and forward, and the assembler refuses a target out of reach
+    m, _ = run("ldi r0, 3\nldi r1, 0\nl: addi r1, 1\naddi r0, -1\nbrnz r0, l\nbrz r0, done\nouti 1\ndone: outi 2\nhalt")
+    assert m.out == 2 and m.regs[1] == 3
+    far = "ldi r0, 0\nbrz r0, end\n" + "nop\n" * 40 + "end: halt"
+    try:
+        assemble(far)
+        raise AssertionError("an out-of-reach branch should not assemble")
+    except Exception as e:
+        assert "reach" in str(e)
+    near = "ldi r0, 0\nbrz r0, end\n" + "nop\n" * 31 + "end: halt"             # +31 words: the farthest forward
+    assert assemble(near)[0]
 
 
 def test_core_number_and_standalone_mailbox():

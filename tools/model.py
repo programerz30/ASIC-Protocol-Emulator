@@ -50,7 +50,7 @@ class Model:
         self.aux_seen = 0
         self.core_id = core_id
         self.env = env if env is not None else LocalEnv()
-        self.crc = 0         # programmable CRC unit (reflected, LSB first)
+        self.crc = 0         # programmable 32-bit CRC unit (reflected, LSB first)
         self.poly = 0
         # strobes toward shared resources: set for the one cycle in which the instruction runs
         self.claim_pins = self.claim_aux = 0
@@ -186,22 +186,21 @@ class Model:
             elif func in (EXT_FUNCS["BRZ"], EXT_FUNCS["BRNZ"]):
                 is_zero = R[rd] == 0
                 if is_zero == (func == EXT_FUNCS["BRZ"]):
-                    npc = self._target((w >> 4) & 0x3F)
+                    off = (w >> 4) & 0x3F
+                    off -= 64 if off & 0x20 else 0                 # 6-bit signed offset from the next instruction
+                    npc = (self.pc + 1 + off) % self.n
             elif func == EXT_FUNCS["CRCW"]:
-                sel, v = (w >> 8) & 3, R[(w >> 4) & 3]
-                if sel == 0:
-                    self.crc = (self.crc & 0xFF00) | v
-                elif sel == 1:
-                    self.crc = (self.crc & 0x00FF) | (v << 8)
-                elif sel == 2:
-                    self.poly = (self.poly & 0xFF00) | v
+                sel, v = (w >> 8) & 7, R[(w >> 4) & 3]
+                shift = 8 * (sel & 3)
+                if sel < 4:
+                    self.crc = (self.crc & ~(0xFF << shift) & 0xFFFFFFFF) | (v << shift)
                 else:
-                    self.poly = (self.poly & 0x00FF) | (v << 8)
+                    self.poly = (self.poly & ~(0xFF << shift) & 0xFFFFFFFF) | (v << shift)
             elif func == EXT_FUNCS["CRCR"]:
-                R[rd] = (self.crc >> 8) & MASK if (w >> 8) & 1 else self.crc & MASK
+                R[rd] = (self.crc >> (8 * ((w >> 8) & 3))) & MASK
             elif func == EXT_FUNCS["CRCB"]:
                 fb = (self.crc & 1) ^ (R[(w >> 4) & 3] & 1)
-                self.crc = ((self.crc >> 1) ^ (self.poly if fb else 0)) & 0xFFFF
+                self.crc = ((self.crc >> 1) ^ (self.poly if fb else 0)) & 0xFFFFFFFF
             else:
                 self._bad(w)
         elif op == HALT:

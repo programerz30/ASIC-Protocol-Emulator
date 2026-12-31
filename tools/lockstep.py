@@ -17,7 +17,7 @@ import tempfile
 from asm import assemble
 from isa import *
 from model import Model
-from testutil import crc_program
+from testutil import crc_program, crc32_program
 from slaves import I2cSlave, SpiMaster, SpiSlave, closed_loop_stimulus, ps2_stimulus
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -83,7 +83,7 @@ def random_program(rng):
     ops = [NOP, LDI, LDI, ALU, ALU, ADDI, OUT, OUTI, PIN, PIN, IN, SAMP, WAIT,
            JMP, BRF, BRNF, DJNZ, DJNZ, EXT, EXT]
     words = []
-    for _ in range(n):
+    for idx in range(n):
         op = rng.choice(ops)
         rd, rs, pin, imm = rng.randint(0, 3), rng.randint(0, 3), rng.randint(0, 7), rng.randint(0, 255)
         tgt = rng.randint(0, n)          # n is the HALT appended below
@@ -131,12 +131,13 @@ def random_program(rng):
                 w = rd << 10 | rng.randint(0, 3) << 8 | 9
             elif func == 10:                          # CORE
                 w = rd << 10 | 10
-            elif func in (11, 12):                    # BRZ / BRNZ
-                w = rd << 10 | tgt << 4 | func
+            elif func in (11, 12):                    # BRZ / BRNZ (PC-relative, -32 .. +31)
+                t = rng.randint(max(0, idx + 1 - 32), min(n, idx + 1 + 31))
+                w = rd << 10 | ((t - (idx + 1)) & 0x3F) << 4 | func
             elif func == 13:                          # CRCW
-                w = rng.randint(0, 3) << 8 | rs << 4 | 13
+                w = rng.randint(0, 7) << 8 | rs << 4 | 13
             elif func == 14:                          # CRCR
-                w = rd << 10 | rng.randint(0, 1) << 8 | 14
+                w = rd << 10 | rng.randint(0, 3) << 8 | 14
             else:                                     # CRCB
                 w = rs << 4 | 15
         words.append(op << 12 | w)
@@ -171,6 +172,7 @@ def directed():
     for k, (data, poly, init) in enumerate(((b"1234", 0xA001, 0xFFFF), (b"\x5a\xc3", 0x0014, 0x001F), (b"\xde\xad\xbe", 0x8408, 0x1234))):
         words = assemble(crc_program(data, poly, init))[0]
         compare(f"crc unit #{k}", words, [0] * 400, 400)
+    compare("crc32 unit", assemble(crc32_program(b"123456789"))[0], [0] * 700, 700)
     i2c = prog("i2c_master.asm")
     for addr in (0x50, 0x51):
         compare(f"i2c_master(slave {addr:#x})", i2c, closed_loop_stimulus(i2c, I2cSlave(addr), 1200), 1200)
